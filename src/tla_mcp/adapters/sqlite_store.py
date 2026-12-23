@@ -23,7 +23,7 @@ from tla_mcp.domain import (
     WorkspaceConfig,
 )
 from tla_mcp.index import coverage
-from tla_mcp.workspace import capture, discover, workspace_identity
+from tla_mcp.workspace import capture_workspace, discover, workspace_identity
 
 _SCHEMA_VERSION = 1
 _SCHEMA = """
@@ -282,7 +282,7 @@ class SQLiteStore:
                         self._insert_batch(db, batch, context_map[batch.context_id])
                 if validate is not None:
                     validate()
-                if capture(self.config, discover(self.config)) != snapshot:
+                if capture_workspace(self.config)[1] != snapshot:
                     raise ValueError("Source snapshot changed during analysis")
                 db.execute(
                     """INSERT INTO index_head VALUES (?, ?)

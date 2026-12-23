@@ -77,7 +77,7 @@ adapter = SanyAdapter(config)
 batch = adapter.analyse(contexts[0], snapshot)
 ```
 
-The adapter checks the snapshot and context, stages module candidates in search order in a private directory beneath the approved state directory, and invokes SANY and its XML exporter with the configured Java executable and JAR. It verifies staged source hashes, uses the configured JVM heap and process timeout budgets, and removes the private files when analysis ends. A JVM heap cap limits the Java heap. Process-wide memory enforcement belongs to the verification runner. No authored source files are changed.
+For standalone analysis, the adapter checks the snapshot and context. During an index refresh it uses the capture validated by the index, which is rechecked before publication. The adapter stages captured module candidates in search order in a private directory beneath the approved state directory, and invokes SANY and its XML exporter with the configured Java executable and JAR. It verifies staged source hashes, uses the configured JVM heap and process timeout budgets, and removes the private files when analysis ends. A JVM heap cap limits each Java heap. Process-wide memory enforcement belongs to the verification runner. No authored source files are changed.
 
 `AnalysisBatch` contains symbols, typed edges, module instances, proof outlines, diagnostics, input digests and completeness. Symbol and instance IDs incorporate the snapshot and resolution context. Qualified names can repeat, especially for lexical declarations, so use IDs when following edges. Source paths are workspace-relative, use the configured `library://<index>/` namespace for external libraries, or use `jar://<name>.tla` for bundled modules. The JAR fingerprint covers bundled inputs.
 
@@ -115,6 +115,11 @@ and changed library order trigger analysis as needed. When reusing a batch
 across snapshots, all graph, instance and proof identities are regenerated
 using the new snapshot ID. Keep the analyzer's extraction settings fixed for a
 workspace configuration.
+
+Uncached contexts are analysed concurrently up to the approved `max_workers`
+limit. Each worker has its own staging directory and SANY timeout and heap
+budget. The index publishes all validated batches atomically after every
+context has finished.
 
 The store publishes context graphs, source manifests, diagnostics and coverage
 together in a transaction. It recaptures the inputs immediately before advancing

@@ -24,6 +24,7 @@ def parser() -> argparse.ArgumentParser:
     parser.add_argument('--state-dir', type=Path, default=Path('.tla-mcp-state'), help='Approved index directory')
     parser.add_argument('--enable-execution', action='store_true', help='Approve local SANY execution')
     parser.add_argument('--timeout-seconds', type=int, default=120)
+    parser.add_argument('--max-workers', type=int, default=1, help='Maximum concurrent SANY analyses')
     parser.add_argument('--memory-mib', type=int, default=1024)
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('index', help='Refresh and publish the semantic index')
@@ -57,6 +58,7 @@ def main(argv: list[str] | None = None) -> int:
         load = partial(load_config, args.workspace, toolchain=ToolchainConfig(args.java, args.tla2tools_jar),
                              state_dir=args.state_dir, execution_limits=ExecutionLimits(
                                  enabled=args.enable_execution, timeout_seconds=args.timeout_seconds,
+                                 max_workers=args.max_workers,
                                  memory_mib=args.memory_mib))
         service = WorkspaceService(load(), config_loader=load)
         if args.command == 'serve':

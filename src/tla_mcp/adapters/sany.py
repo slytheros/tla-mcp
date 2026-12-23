@@ -85,7 +85,7 @@ from tla_mcp.toolchain import (
     standard_module_names,
     standard_module_source,
 )
-from tla_mcp.workspace import capture, discover
+from tla_mcp.workspace import capture_workspace, workspace_identity
 
 STEP_NAME_RE = re.compile(r"^<(\d+)>(.+)$")
 BUILTIN_FILE = "--TLA+ BUILTINS--"
@@ -1111,6 +1111,25 @@ class SanyAdapter:
         self.max_body_references = max_body_references
 
     def analyse(self, context: ResolutionContext, snapshot: Snapshot) -> AnalysisBatch:
+        """Validate independently supplied inputs before running the frontend."""
+        return self._analyse(context, snapshot, validate=True)
+
+    def prepare(
+        self, workspace: WorkspaceConfig, contexts: tuple[ResolutionContext, ...], snapshot: Snapshot,
+    ) -> Callable[[ResolutionContext], AnalysisBatch]:
+        """Use the index's validated capture until its final publication check."""
+        if workspace != self.config or workspace_identity(workspace) != (snapshot.workspace_id, snapshot.config_digest):
+            raise ValueError("Analysis snapshot belongs to a different workspace configuration")
+        approved = frozenset(contexts)
+
+        def analyse(context: ResolutionContext) -> AnalysisBatch:
+            if context not in approved:
+                raise ValueError("Unexpected resolution context for captured workspace")
+            return self._analyse(context, snapshot, validate=False)
+
+        return analyse
+
+    def _analyse(self, context: ResolutionContext, snapshot: Snapshot, *, validate: bool) -> AnalysisBatch:
         candidates: dict[str, _StagedSource] = {}
 
         def failure(code: str, message: str, completeness: Completeness = Completeness.UNAVAILABLE):
@@ -1129,9 +1148,10 @@ class SanyAdapter:
         if not config.execution_limits.enabled or java is None or jar is None:
             return failure(DiagnosticCode.FRONTEND_UNAVAILABLE, "SANY execution or its toolchain is not enabled")
         try:
-            contexts = discover(config)
-            if context not in contexts or capture(config, contexts) != snapshot:
-                return failure("snapshot_mismatch", "Resolution context or source snapshot no longer matches the workspace")
+            if validate:
+                contexts, current = capture_workspace(config)
+                if context not in contexts or current != snapshot:
+                    return failure("snapshot_mismatch", "Resolution context or source snapshot no longer matches the workspace")
             config.state_dir.mkdir(parents=True, exist_ok=True)
             with TemporaryDirectory(prefix="sany-", dir=config.state_dir) as directory:
                 work = Path(directory)
@@ -1183,10 +1203,13 @@ class SanyAdapter:
         sources: dict[str, _StagedSource] = {}
 
         def add(path: Path, logical: str, boundary: Path):
-            approved = contained_path(path, boundary)
-            if not approved.is_file():
-                raise ValueError(f"Expected regular module file: {path}")
-            contents = approved.read_bytes()
+            try:
+                approved = contained_path(path, boundary)
+                if not approved.is_file():
+                    raise ValueError(f"Expected regular module file: {path}")
+                contents = approved.read_bytes()
+            except (OSError, ValueError) as exc:
+                raise _SnapshotInputMismatch(f"Cannot read captured source {logical}: {exc}") from exc
             digest = sha256(contents).hexdigest()
             if manifest.get(logical) != digest:
                 raise _SnapshotInputMismatch(f"Source is missing from or changed since snapshot: {logical}")
@@ -1199,14 +1222,17 @@ class SanyAdapter:
         for library in context.ordered_library_paths:
             internal = library.is_relative_to(config.root)
             boundary = config.root if internal else library
-            for path in sorted(library.glob("*.tla")):
+            directory = (library.relative_to(config.root).as_posix() if internal
+                         else f"library://{config.module_search_paths.index(library)}")
+            # Stage the captured candidates, so a concurrent deletion cannot
+            # silently alter the resolver's search order.
+            for logical in manifest:
+                parent, _, name = logical.rpartition("/")
+                if (parent or ".") != directory or not name.endswith(".tla"):
+                    continue
+                path = library / name
                 if path.stem in sources:
                     continue
-                if internal:
-                    logical = path.relative_to(config.root).as_posix()
-                else:
-                    index = config.module_search_paths.index(library)
-                    logical = f"library://{index}/{path.name}"
                 add(path, logical, boundary)
         return sources
 

@@ -8,10 +8,12 @@ from pathlib import Path
 
 import pytest
 
-from tla_mcp.adapters import sany
+from tla_mcp import index
+from tla_mcp.adapters import sany, sqlite_store
+from tla_mcp.config import validate_config
 from tla_mcp.domain import ExecutionLimits, SourceSpan, ToolchainConfig, WorkspaceConfig
 from tla_mcp.toolchain import RunOutcome, Status, discover_toolchain
-from tla_mcp.workspace import capture, discover
+from tla_mcp.workspace import capture, capture_workspace, discover
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "semantics"
 
@@ -193,6 +195,46 @@ def test_snapshot_mismatch_and_disabled_frontend(config, monkeypatch):
     (config.root / "A.tla").write_text("---- MODULE A ----\nChanged == TRUE\n====\n")
     batch = sany.SanyAdapter(config).analyse(context, snapshot)
     assert batch.completeness == "unavailable"
+    assert any(d.code == "snapshot_mismatch" for d in batch.diagnostics)
+
+
+def test_parallel_index_uses_only_boundary_workspace_captures(tmp_path, tools, monkeypatch):
+    (tmp_path / "A.tla").write_text("---- MODULE A ----\nValue == TRUE\n====\n")
+    (tmp_path / "B.tla").write_text("---- MODULE B ----\nEXTENDS A\nUse == Value\n====\n")
+    config = WorkspaceConfig(tmp_path, toolchain=tools, execution_limits=ExecutionLimits(enabled=True, max_workers=2))
+    adapter = sany.SanyAdapter(config)
+    contexts, snapshot = capture_workspace(config)
+    expected = tuple(sorted((adapter.analyse(c, snapshot) for c in contexts), key=lambda b: b.context_id))
+    captures = []
+
+    def counted(workspace):
+        captures.append(workspace)
+        return capture_workspace(workspace)
+
+    monkeypatch.setattr(index, "capture_workspace", counted)
+    monkeypatch.setattr(sqlite_store, "capture_workspace", counted)
+    monkeypatch.setattr(sany, "capture_workspace", lambda *_: pytest.fail("Unexpected per-module recapture"))
+    store = sqlite_store.SQLiteStore(config)
+    published = index.SemanticIndex(adapter, store).refresh(config)
+    assert len(captures) == 2
+    assert published == snapshot
+    assert store.read_batches(published.id) == expected
+    assert all(batch.symbols for batch in expected)
+
+
+@pytest.mark.parametrize("delete", [False, True])
+def test_prepared_analysis_rejects_changed_captured_candidates(config, monkeypatch, delete):
+    config = validate_config(config)
+    contexts, snapshot = capture_workspace(config)
+    analyse_captured = sany.SanyAdapter(config).prepare(config, contexts, snapshot)
+    source = config.root / "A.tla"
+    if delete:
+        source.unlink()
+    else:
+        source.write_text("---- MODULE A ----\nChanged == TRUE\n====\n")
+    monkeypatch.setattr(sany, "run_process", lambda *_args, **_kwargs: pytest.fail("Tool must not be invoked"))
+    context = next(c for c in contexts if c.root_module == "SemanticTest.tla")
+    batch = analyse_captured(context)
     assert any(d.code == "snapshot_mismatch" for d in batch.diagnostics)
 
 

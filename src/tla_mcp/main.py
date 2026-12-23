@@ -21,7 +21,7 @@ from tla_mcp.domain import (
 from tla_mcp.index import ProgressCallback, SemanticIndex
 from tla_mcp.proof_context import LemmaCandidate, ProofContextItem, ProofQueries
 from tla_mcp.queries import SemanticQueries
-from tla_mcp.workspace import capture, discover
+from tla_mcp.workspace import capture_workspace
 
 
 def _symbol(symbol: Symbol) -> dict[str, Any]:
@@ -81,8 +81,7 @@ class WorkspaceService:
     def _current(self) -> _CurrentInputs:
         try:
             self._check_config()
-            contexts = discover(self.config)
-            snapshot = capture(self.config, contexts)
+            contexts, snapshot = capture_workspace(self.config)
             return _CurrentInputs(snapshot.id, tuple((c.id, c.root_module) for c in contexts))
         except (ValueError, OSError) as exc:
             return _CurrentInputs(None, diagnostic=Diagnostic('freshness_unavailable', Severity.WARNING, str(exc)))

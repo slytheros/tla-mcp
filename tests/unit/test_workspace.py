@@ -8,7 +8,7 @@ import pytest
 
 from tla_mcp.config import load_config
 from tla_mcp.domain import ExecutionLimits, ToolchainConfig, WorkspaceConfig
-from tla_mcp.workspace import capture, discover
+from tla_mcp.workspace import capture, capture_workspace, discover
 
 
 def write_module(path: Path, body: str = "Value == 1") -> Path:
@@ -34,6 +34,15 @@ def test_same_contents_and_context_are_deterministic(config):
     assert snapshot(config) == first
     assert dict(first.source_digests) == {"specs/A.tla": sha256(path.read_bytes()).hexdigest()}
     assert len(first.id) == 64
+
+
+def test_combined_capture_matches_independent_discovery_and_capture(config):
+    library = config.root / "lib"
+    write_module(library / "Library.tla")
+    config = replace(config, module_search_paths=(library,))
+    contexts, captured = capture_workspace(config)
+    assert contexts == discover(config)
+    assert captured == capture(config, contexts)
 
 
 def test_edit_changes_snapshot_identity(config):

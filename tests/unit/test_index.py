@@ -1,6 +1,7 @@
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
+from threading import Barrier, Lock
 
 import pytest
 
@@ -73,13 +74,46 @@ def test_refresh_reports_progress_for_new_and_reused_modules(setup):
         events.clear()
         index.refresh(config, progress=progress)
         assert events == [
-            ("Discovering modules", 0, 0),
-            ("Capturing inputs", 0, 0),
+            ("Discovering and capturing inputs", 0, 0),
             ("Loading previous index", 0, 0),
             (f"{action} src/A.tla", 0, 2),
             (f"{action} src/Independent.tla", 1, 2),
             ("Publishing index", 2, 2),
         ]
+
+
+def test_refresh_runs_at_most_the_approved_number_of_workers(setup):
+    config, _, _, _ = setup
+    config = replace(config, execution_limits=replace(config.execution_limits, max_workers=2))
+    for name in ("Third.tla", "Fourth.tla"):
+        (config.root / "src" / name).write_text(name)
+    barrier = Barrier(2, timeout=5)
+    lock = Lock()
+    active = peak = 0
+
+    class ParallelAnalyzer(Analyzer):
+        def analyse(self, context, snapshot):
+            nonlocal active, peak
+            with lock:
+                active += 1
+                peak = max(peak, active)
+            try:
+                barrier.wait()
+                return super().analyse(context, snapshot)
+            finally:
+                with lock:
+                    active -= 1
+
+    analyzer = ParallelAnalyzer()
+    store = SQLiteStore(config)
+    index = SemanticIndex(analyzer, store)
+    events = []
+    snapshot = index.refresh(config, progress=lambda *event: events.append(event))
+    assert peak == 2
+    assert len(analyzer.calls) == len(store.read_batches(snapshot.id)) == 4
+    assert [completed for message, completed, _ in events if message.startswith("Analysed ")] == [1, 2, 3, 4]
+    assert index.refresh(config) == snapshot
+    assert len(analyzer.calls) == 4
 
 
 def test_reverse_closure_and_snapshot_scoped_reuse(setup):
@@ -112,6 +146,21 @@ def test_source_change_during_analysis_preserves_head(setup):
     first = index.refresh(config)
     source = config.root / "src/A.tla"
     source.write_text("second")
+    analyzer.mutate = lambda: source.write_text("third")
+    with pytest.raises(ValueError, match="changed"):
+        index.refresh(config)
+    assert store.open_snapshot(first.workspace_id) == first
+
+
+def test_source_change_during_parallel_analysis_preserves_head(setup):
+    config, analyzer, _, _ = setup
+    config = replace(config, execution_limits=replace(config.execution_limits, max_workers=2))
+    store = SQLiteStore(config)
+    index = SemanticIndex(analyzer, store)
+    first = index.refresh(config)
+    source = config.root / "src/A.tla"
+    source.write_text("second")
+    (config.root / "src/Independent.tla").write_text("second")
     analyzer.mutate = lambda: source.write_text("third")
     with pytest.raises(ValueError, match="changed"):
         index.refresh(config)

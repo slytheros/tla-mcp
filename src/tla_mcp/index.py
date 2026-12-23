@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import replace
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from tla_mcp.config import validate_config
 from tla_mcp.domain import (
@@ -16,14 +17,25 @@ from tla_mcp.domain import (
     WorkspaceConfig,
     semantic_identity,
 )
-from tla_mcp.workspace import capture, discover
+from tla_mcp.workspace import capture_workspace
 
 # Message, completed modules and total modules (zero during setup).
 ProgressCallback = Callable[[str, int, int], None]
 
 
 class SemanticAnalyzer(Protocol):
+    """Analyze contexts independently, supporting concurrency when multiple workers are approved."""
+
     def analyse(self, context: ResolutionContext, snapshot: Snapshot) -> AnalysisBatch: ...
+
+
+@runtime_checkable
+class PreparedSemanticAnalyzer(Protocol):
+    def prepare(
+        self, workspace: WorkspaceConfig, contexts: tuple[ResolutionContext, ...], snapshot: Snapshot,
+    ) -> Callable[[ResolutionContext], AnalysisBatch]:
+        """Bind analysis to the index's captured inputs; callable must support concurrent use."""
+        ...
 
 
 class IndexStore(Protocol):
@@ -36,7 +48,9 @@ class IndexStore(Protocol):
     def replace_snapshot(
         self, snapshot: Snapshot, batches: tuple[AnalysisBatch, ...], *,
         contexts: tuple[ResolutionContext, ...] = (), validate: Callable[[], None] | None = None,
-    ) -> None: ...
+    ) -> None:
+        """Revalidate captured inputs and atomically publish the complete generation."""
+        ...
 
 
 def coverage(batches: tuple[AnalysisBatch, ...]) -> Completeness:
@@ -125,11 +139,8 @@ class SemanticIndex:
     def refresh(self, workspace: WorkspaceConfig, *, progress: ProgressCallback | None = None) -> Snapshot:
         config = validate_config(workspace)
         if progress is not None:
-            progress("Discovering modules", 0, 0)
-        contexts = discover(config)
-        if progress is not None:
-            progress("Capturing inputs", 0, 0)
-        snapshot = capture(config, contexts)
+            progress("Discovering and capturing inputs", 0, 0)
+        contexts, snapshot = capture_workspace(config)
         if progress is not None:
             progress("Loading previous index", 0, 0)
         try:
@@ -137,30 +148,53 @@ class SemanticIndex:
         except KeyError:
             previous, stored_batches = None, ()
         previous_batches = {batch.context_id: batch for batch in stored_batches}
-        batches = []
+        batches: dict[str, AnalysisBatch] = {}
         total = len(contexts)
-        for completed, context in enumerate(contexts):
-            cached = previous_batches.get(context.id)
-            if previous and cached and _can_reuse(config, context, previous, snapshot, cached):
-                if progress is not None:
-                    progress(f"Reusing {context.root_module}", completed, total)
-                batch = _rebase(cached, snapshot)
-            else:
-                if progress is not None:
-                    progress(f"Analysing {context.root_module}", completed, total)
-                batch = self.analyzer.analyse(context, snapshot)
+
+        def record(context: ResolutionContext, batch: AnalysisBatch) -> None:
             if batch.context_id != context.id or batch.snapshot_id != snapshot.id:
                 raise ValueError("Analyzer returned a batch for a different context or snapshot")
             if any(diagnostic.code == "snapshot_mismatch" for diagnostic in batch.diagnostics):
                 raise ValueError("Source snapshot changed during analysis")
-            batches.append(batch)
+            batches[context.id] = batch
 
-        def validate() -> None:
-            if capture(config, discover(config)) != snapshot:
-                raise ValueError("Source snapshot changed during analysis")
+        pending = []
+        for context in contexts:
+            cached = previous_batches.get(context.id)
+            if previous and cached and _can_reuse(config, context, previous, snapshot, cached):
+                if progress is not None:
+                    progress(f"Reusing {context.root_module}", len(batches), total)
+                record(context, _rebase(cached, snapshot))
+            else:
+                pending.append(context)
 
-        result = tuple(batches)
+        def analyse(context: ResolutionContext) -> AnalysisBatch:
+            return self.analyzer.analyse(context, snapshot)
+
+        if pending and isinstance(self.analyzer, PreparedSemanticAnalyzer):
+            analyse = self.analyzer.prepare(config, contexts, snapshot)
+        workers = min(len(pending), config.execution_limits.max_workers)
+        if workers <= 1:
+            for context in pending:
+                if progress is not None:
+                    progress(f"Analysing {context.root_module}", len(batches), total)
+                record(context, analyse(context))
+        else:
+            executor = ThreadPoolExecutor(max_workers=workers)
+            try:
+                if progress is not None:
+                    progress(f"Analysing with {workers} workers", len(batches), total)
+                futures = {executor.submit(analyse, context): context for context in pending}
+                for future in as_completed(futures):
+                    context = futures[future]
+                    record(context, future.result())
+                    if progress is not None:
+                        progress(f"Analysed {context.root_module}", len(batches), total)
+            finally:
+                executor.shutdown(wait=True, cancel_futures=True)
+
+        result = tuple(batches[context.id] for context in contexts)
         if progress is not None:
             progress("Publishing index", total, total)
-        self.store.replace_snapshot(snapshot, result, contexts=contexts, validate=validate)
+        self.store.replace_snapshot(snapshot, result, contexts=contexts)
         return self.store.open_snapshot(snapshot.workspace_id, snapshot.id)

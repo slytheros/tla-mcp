@@ -126,6 +126,20 @@ def capture(config: WorkspaceConfig, contexts: tuple[ResolutionContext, ...]) ->
     sources = _source_files(config)
     if contexts != _contexts(config, sources):
         raise ValueError("Resolution contexts changed or do not belong to this workspace configuration")
+    return _capture(config, sources, contexts)
+
+
+def capture_workspace(config: WorkspaceConfig) -> tuple[tuple[ResolutionContext, ...], Snapshot]:
+    """Discover contexts and capture their inputs from a single source inventory."""
+    config = validate_config(config)
+    sources = _source_files(config)
+    contexts = _contexts(config, sources)
+    return contexts, _capture(config, sources, contexts)
+
+
+def _capture(
+    config: WorkspaceConfig, sources: tuple[Path, ...], contexts: tuple[ResolutionContext, ...],
+) -> Snapshot:
     source_digests = _manifest(config, sources, contexts)
     toolchain_digest = _toolchain_digest(config.toolchain)
     workspace_id, config_digest = workspace_identity(config)
