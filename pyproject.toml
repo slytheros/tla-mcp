@@ -7,10 +7,24 @@ authors = [
     { name = "Christos Evripidou", email = "cevripidou87@gmail.com" }
 ]
 requires-python = ">=3.15"
-dependencies = []
+dependencies = [
+    "mcp>=2.4.1",
+]
 
 [project.scripts]
 tla-mcp = "tla_mcp:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "ruff>=0.9",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
 
 [build-system]
 requires = ["uv_build>=0.13.15,<0.14.0"]
