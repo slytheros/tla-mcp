@@ -16,6 +16,7 @@ from tla_mcp.domain import (
     Diagnostic,
     Edge,
     EdgeKind,
+    ProofOutline,
     Provenance,
     QueryPage,
     Severity,
@@ -38,6 +39,12 @@ class QueryReader(Protocol):
     def adjacent(self, context_id: str, symbol_id: str, direction: str) -> Iterator[Edge]: ...
 
     def symbols(self, context_id: str, ids: set[str]) -> dict[str, Symbol]: ...
+
+    def proof_outlines(self, context_id: str) -> tuple[ProofOutline, ...]: ...
+
+    def module_assumptions(self, symbol: Symbol) -> tuple[Symbol, ...]: ...
+
+    def lemma_candidates(self, goal: str, context_id: str | None) -> Iterator[tuple[Symbol, set[str], bool]]: ...
 
 
 class QueryStore(Protocol):

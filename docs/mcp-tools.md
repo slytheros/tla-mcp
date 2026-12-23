@@ -1,6 +1,6 @@
-# R1 CLI and MCP tools
+# CLI and MCP tools
 
-The CLI and stdio MCP server use the same semantic index and query operations. Start each process with one approved workspace and its toolchain configuration. The server exposes seven tools and writes JSON-RPC messages to stdout. Logs use stderr.
+The CLI and stdio MCP server use the same semantic index and query operations. Start each process with one approved workspace and its toolchain configuration. The server exposes nine tools and writes JSON-RPC messages to stdout. Logs use stderr.
 
 ## Launch configuration
 
@@ -16,6 +16,8 @@ uv run --locked tla-mcp "${args[@]}" definition 'ReceiveChronologyProof!Preserve
 uv run --locked tla-mcp "${args[@]}" dependencies 'ReceiveChronologyProof!PreserveChronology' --depth 2
 uv run --locked tla-mcp "${args[@]}" references 'ReceiveChronologyProof!PreserveChronology'
 uv run --locked tla-mcp "${args[@]}" impact 'ReceiveChronologyProof!PreserveChronology'
+uv run --locked tla-mcp "${args[@]}" proof-context 'ReceiveChronologyProof!PreserveChronology'
+uv run --locked tla-mcp "${args[@]}" find-lemmas 'SupplyEpisode /\ Next'
 ```
 
 The CLI prints one JSON object per successful command and exits nonzero for invalid requests. Read the `completeness` field and diagnostics when assessing an index refresh or query. A completed refresh may publish partial or unavailable coverage.
@@ -53,10 +55,12 @@ Tool arguments select data from the launch-approved workspace. Execution is disa
 | `get_references` | `references SELECTOR` | Find direct incoming references and semantic relationships, excluding structural containment |
 | `get_dependencies` | `dependencies SELECTOR` | Traverse forward dependencies |
 | `analyse_impact` | `impact SELECTOR` | Traverse reverse dependencies |
+| `get_proof_context` | `proof-context TARGET` | Recover the source-level context of a theorem or proof step |
+| `find_lemmas` | `find-lemmas GOAL` | Rank candidate theorems for a formula or search text |
 
-`workspace_status` and `refresh_index` take no tool arguments. The search tool requires `text`; the other query tools require `selector`. Selectors accept an opaque symbol ID, an exact qualified name such as `Module!Operator`, or an unqualified name. Definitions and graph queries return matching candidates with `ambiguous_selector` if the name is ambiguous. Select a candidate by ID or context before continuing.
+`workspace_status` and `refresh_index` take no tool arguments. The search tool requires `text`, the proof context tool requires `target`, and lemma discovery requires `goal`. The remaining query tools require `selector`. Selectors and proof targets accept an opaque symbol ID, an exact qualified name such as `Module!Operator`, or an unqualified name. Definition, graph and proof context queries return matching candidates with `ambiguous_selector` if the name is ambiguous. Select a candidate by ID or context before continuing.
 
-All five query tools accept these optional arguments, with corresponding CLI flags.
+All seven query tools accept these optional arguments, with corresponding CLI flags.
 
 | Argument | CLI flag | Meaning |
 | --- | --- | --- |
@@ -79,4 +83,32 @@ Structured MCP content and JSON text fallback contain the same payload as the CL
 
 The frontend records source locations as one-based lines and columns with exclusive end positions. Graph edges retain their semantic kind, provenance and occurrence-span precision. R1 includes explicit proof citations and definition expansion, with conservative dependency implications identified separately. See [configuration and navigation](configuration.md#semantic-navigation) for the detailed graph semantics.
 
-R1 has no proof context or candidate lemma discovery, TLC/TLAPS jobs, obligation evidence or project verification integration. The pinned SlytherOS interaction smoke tests cover semantic navigation. Full product-suite and paired-agent benchmarking is planned for R2.
+## Proof context
+
+The target may be a theorem or a numbered proof step, for example `Example!<2>1`. Proof labels can repeat within a module, so use the opaque ID returned by definition lookup when a label is ambiguous.
+
+The page's items contain a `role`, declaration `symbol`, `provenance`, optional source formula or hypothesis `text`, optional explicit semantic `edge`, and a `by_only` flag when available for the target.
+
+- `target`, `parent`, `ancestor` and `child` describe the indexed proof hierarchy.
+- `theorem_hypothesis` retains the authored ASSUME clause of the target or enclosing proof statements.
+- `visible_hypothesis` lists preceding sibling steps within the enclosing scopes and preceding assumptions in the same source module. These are conservative source-level candidates.
+- `citation` and `definition_expansion` expose direct resolved semantic edges, including occurrence locations when available.
+
+Source excerpts come from the indexed generation. USE/HIDE, BY ONLY, proof rules, imported assumptions, substitutions and other implicit facts can change the actual obligation context. Every proof context page for a resolved proof target reports `obligation_hypotheses_unavailable`. Actual obligation hypotheses require a later TLAPM run.
+
+## Candidate lemma discovery
+
+Provide a formula or text such as `\A z \in S : P(z)`. Search spans the selected context or all indexed contexts when omitted. Results are indexed theorem declarations, with scores and match reasons. Context IDs identify the resolution scope of each candidate.
+
+| Match reason | Weight |
+| --- | --- |
+| `normalized_formula` | 8 for identical formula tokens after conservative normalization |
+| `exact_operators` | Up to 4, proportional to the fraction of a candidate formula's resolved operator names present in goal tokens |
+| `formula_tokens` | Up to 3, proportional to the intersection over union of formula token sets |
+| `fts_text` | 1 for any exact FTS word match in the indexed name, statement or comments |
+
+The scores are summed. Formula normalization removes comments and whitespace, excludes proof justifications, and recognizes simple outer single-variable universal or existential quantifiers with renamed binders. Nested binding, substitutions and complex binding expressions require richer semantic features. The FTS signal may match text in a proof or comment. Candidate theorems without an authored formula may be found by FTS.
+
+Results are ordered by descending score, then qualified name, context and symbol ID. Every candidate has `heuristic` provenance. Scores measure similarity. Applicability, visibility in a particular proof obligation and proof validity require further investigation.
+
+TLC/TLAPS jobs, obligation evidence and project verification integration are scheduled for R3. The pinned SlytherOS interaction smoke tests cover semantic navigation. Full product-suite and paired-agent benchmarking is planned for the R2 release.

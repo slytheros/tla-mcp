@@ -16,6 +16,7 @@ from tla_mcp.domain import (
     Completeness,
     Diagnostic,
     Edge,
+    ProofOutline,
     ResolutionContext,
     Snapshot,
     Symbol,
@@ -398,3 +399,62 @@ class SQLiteQueryReader:
             (self.snapshot_id, context_id, *ids),
         )
         return {identity: Symbol.from_dict(json.loads(payload)) for identity, payload in rows}
+
+    def proof_outlines(self, context_id: str) -> tuple[ProofOutline, ...]:
+        row = self.db.execute(
+            "SELECT batch FROM contexts WHERE snapshot_id=? AND context_id=?",
+            (self.snapshot_id, context_id),
+        ).fetchone()
+        return tuple(ProofOutline.from_dict(proof) for proof in json.loads(row[0])["proofs"])
+
+    def module_assumptions(self, symbol: Symbol) -> tuple[Symbol, ...]:
+        if symbol.span is None:
+            return ()
+        rows = self.db.execute(
+            """SELECT payload FROM symbols WHERE snapshot_id=? AND context_id=?
+               AND module=? AND path=? AND kind='assumption' ORDER BY id""",
+            (self.snapshot_id, symbol.context_id, symbol.module, symbol.span.path),
+        )
+        assumptions = (Symbol.from_dict(json.loads(payload)) for (payload,) in rows)
+        return tuple(sorted((assumption for assumption in assumptions
+                             if assumption.span and assumption.instance_id == symbol.instance_id
+                             and (assumption.span.end_line, assumption.span.end_column)
+                             <= (symbol.span.start_line, symbol.span.start_column)),
+                            key=lambda assumption: (assumption.span.start_line, assumption.span.start_column,
+                                                    assumption.id)))
+
+    def lemma_candidates(self, goal: str, context_id: str | None) -> Iterator[tuple[Symbol, set[str], bool]]:
+        words = sorted(set(re.findall(r"[^\W_]+", goal)))
+        matches = set()
+        if words:
+            fts = " OR ".join(f'"{word}"' for word in words)
+            matches = set(self.db.execute(
+                """SELECT context_id, symbol_id FROM symbol_fts
+                   WHERE symbol_fts MATCH ? AND snapshot_id=? AND (? IS NULL OR context_id=?)""",
+                (fts, self.snapshot_id, context_id, context_id),
+            ))
+        # The formula references in the semantic graph exclude proof citations
+        # and expansions. Only declared operators count as exact-name matches.
+        rows = self.db.execute(
+            """SELECT e.context_id, e.source_id, target.name
+               FROM edges e JOIN symbols source ON
+                   (source.snapshot_id,source.context_id,source.id)=(e.snapshot_id,e.context_id,e.source_id)
+               JOIN symbols target ON
+                   (target.snapshot_id,target.context_id,target.id)=(e.snapshot_id,e.context_id,e.target_id)
+               WHERE e.snapshot_id=? AND (? IS NULL OR e.context_id=?)
+                   AND source.kind='theorem' AND target.kind='operator' AND e.kind='references'
+                   AND json_extract(e.payload,'$.detail') IN ('reference','theorem_assumption','theorem_conclusion')""",
+            (self.snapshot_id, context_id, context_id),
+        )
+        operators: dict[tuple[str, str], set[str]] = {}
+        for cid, identity, name in rows:
+            operators.setdefault((cid, identity), set()).add(name)
+        # Include all theorems so formulas with only symbolic tokens or
+        # alpha-renamed binders are considered even with no FTS word matches.
+        for cid, identity, payload in self.db.execute(
+            """SELECT context_id,id,payload FROM symbols WHERE snapshot_id=?
+               AND (? IS NULL OR context_id=?) AND kind='theorem'""",
+            (self.snapshot_id, context_id, context_id),
+        ):
+            key = (cid, identity)
+            yield Symbol.from_dict(json.loads(payload)), operators.get(key, set()), key in matches

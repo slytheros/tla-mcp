@@ -27,7 +27,7 @@ def parser() -> argparse.ArgumentParser:
     commands.add_parser('index', help='Refresh and publish the semantic index')
     commands.add_parser('status', help='Inspect published and current inputs')
     commands.add_parser('serve', help='Run the MCP stdio server')
-    for name in ('search', 'definition', 'references', 'dependencies', 'impact'):
+    for name in ('search', 'definition', 'references', 'dependencies', 'impact', 'proof-context', 'find-lemmas'):
         command = commands.add_parser(name)
         command.add_argument('text' if name == 'search' else 'selector')
         command.add_argument('--snapshot-id')
@@ -59,7 +59,8 @@ def main(argv: list[str] | None = None) -> int:
         else:
             operations = {'search': service.search_symbols, 'definition': service.get_definition,
                           'references': service.get_references, 'dependencies': service.get_dependencies,
-                          'impact': service.analyse_impact}
+                          'impact': service.analyse_impact, 'proof-context': service.get_proof_context,
+                          'find-lemmas': service.find_lemmas}
             options = {'snapshot_id': args.snapshot_id, 'context_id': args.context_id,
                        'limit': args.limit, 'cursor': args.cursor}
             if args.command in ('dependencies', 'impact'):

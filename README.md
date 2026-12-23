@@ -4,7 +4,7 @@ A standalone, local-first TLA+ development server that provides reliable semanti
 
 ## Overview
 
-R1 provides semantic navigation through a local CLI and MCP server. It supports symbol lookup, explicit theorem citation tracking, dependency analysis and impact assessment. Later releases add proof context, lemma discovery, model checking and evidence management.
+The local CLI and MCP server support symbol lookup, explicit theorem citation tracking, dependency analysis, impact assessment, source-level proof context and heuristic lemma discovery. Later releases add model checking and evidence management.
 
 ## Architecture
 
@@ -32,6 +32,8 @@ args=(--workspace /path/to/project --java /usr/bin/java \
 uv run --locked tla-mcp "${args[@]}" index
 uv run --locked tla-mcp "${args[@]}" search MyOperator
 uv run --locked tla-mcp "${args[@]}" definition 'MyModule!MyOperator'
+uv run --locked tla-mcp "${args[@]}" proof-context 'MyModule!MyTheorem'
+uv run --locked tla-mcp "${args[@]}" find-lemmas 'MyOperator'
 uv run --locked tla-mcp "${args[@]}" serve
 ```
 
@@ -41,7 +43,7 @@ Run the regression suite with `uv run --locked pytest` and lint with `uv run --l
 
 ## Development Status
 
-**R1 (Semantic Navigation)** provides workspace indexing, symbol search, definition lookup, direct references, bounded dependency and impact traversal, and explicit snapshot freshness and coverage via CLI or local stdio MCP. R0's [trial report](docs/r0-trial-final-report.md) documents frontend limitations, including unsupported proof visibility and nested instance cases. R1 exposes source-derived explicit proof references. Proof context and lemma discovery belong to R2, and TLC/TLAPS verification jobs and evidence belong to R3.
+**R1 (Semantic Navigation)** provides workspace indexing, symbol search, definition lookup, direct references, bounded dependency and impact traversal, and explicit snapshot freshness and coverage via CLI or local stdio MCP. R0's [trial report](docs/r0-trial-final-report.md) documents frontend limitations, including unsupported proof visibility and nested instance cases. **R2 in progress** adds source-level proof context and candidate lemma discovery. Actual obligation context, TLC/TLAPS verification jobs and evidence belong to R3.
 
 The pinned SlytherOS interaction smoke suite checks navigation through CLI and MCP. The full product-suite and paired-agent performance benchmark remains scheduled for R2.
 

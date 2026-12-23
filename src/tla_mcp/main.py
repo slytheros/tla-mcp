@@ -19,6 +19,7 @@ from tla_mcp.domain import (
     WorkspaceConfig,
 )
 from tla_mcp.index import SemanticIndex
+from tla_mcp.proof_context import LemmaCandidate, ProofContextItem, ProofQueries
 from tla_mcp.queries import SemanticQueries
 from tla_mcp.workspace import capture, discover
 
@@ -27,9 +28,11 @@ def _symbol(symbol: Symbol) -> dict[str, Any]:
     return {**asdict(symbol), 'id': symbol.id, 'qualified_name': symbol.qualified_name}
 
 
-def _item(item: Symbol | TraversalItem) -> dict[str, Any]:
+def _item(item: Symbol | TraversalItem | ProofContextItem | LemmaCandidate) -> dict[str, Any]:
     if isinstance(item, Symbol):
         return _symbol(item)
+    if isinstance(item, (ProofContextItem, LemmaCandidate)):
+        return {**asdict(item), 'symbol': _symbol(item.symbol)}
     return {'edge': asdict(item.edge), 'source': _symbol(item.source),
             'target': _symbol(item.target), 'distance': item.distance}
 
@@ -69,6 +72,7 @@ class WorkspaceService:
         self.store = SQLiteStore(self.config)
         self.index = SemanticIndex(SanyAdapter(self.config), self.store)
         self.queries = SemanticQueries(self.store)
+        self.proofs = ProofQueries(self.store)
 
     def _check_config(self) -> None:
         if self.config_loader is not None and self.config_loader() != self.config:
@@ -164,6 +168,18 @@ class WorkspaceService:
     def analyse_impact(self, selector: str, snapshot_id: str | None = None, context_id: str | None = None,
                        depth: int = 2, limit: int = 50, cursor: str | None = None) -> Response:
         return self._graph('impact', selector, snapshot_id, context_id, depth, limit, cursor)
+
+    def get_proof_context(self, target: str, snapshot_id: str | None = None, context_id: str | None = None,
+                          limit: int = 50, cursor: str | None = None) -> Response:
+        selected, current = self._snapshot(snapshot_id)
+        page = self.proofs.context(selected, target, context_id, limit=limit, cursor=cursor)
+        return self._response(current, page)
+
+    def find_lemmas(self, goal: str, snapshot_id: str | None = None, context_id: str | None = None,
+                    limit: int = 50, cursor: str | None = None) -> Response:
+        selected, current = self._snapshot(snapshot_id)
+        page = self.proofs.find_lemmas(selected, goal, context_id, limit, cursor)
+        return self._response(current, page)
 
 
 def main() -> int:

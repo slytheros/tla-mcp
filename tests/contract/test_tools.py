@@ -62,3 +62,22 @@ def test_project_config_change_requires_restart_for_refresh(tmp_path):
     assert any('configuration changed' in d['message'] for d in status.diagnostics)
     with pytest.raises(ValueError, match='restart'):
         service.refresh_index()
+
+
+def test_r2_tools_preserve_unavailable_coverage_and_validate_bounds(tmp_path):
+    import pytest
+
+    (tmp_path / 'Tiny.tla').write_text('---- MODULE Tiny ----\nTHEOREM Claim == TRUE\n====\n')
+    service = WorkspaceService(load_config(tmp_path))
+    snapshot = service.refresh_index().snapshot_id
+    for result in (service.get_proof_context('Claim'), service.find_lemmas('TRUE')):
+        assert result.schema_version == 1
+        assert result.snapshot_id == snapshot
+        assert result.completeness == 'unavailable'
+        assert not result.items
+        assert any(d['code'] == 'frontend_unavailable' for d in result.diagnostics)
+    for operation in (service.get_proof_context, service.find_lemmas):
+        with pytest.raises(ValueError, match='limit'):
+            operation('Claim', limit=201)
+        with pytest.raises(ValueError):
+            operation('  ')

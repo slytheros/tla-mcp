@@ -41,7 +41,8 @@ def test_stdio_cli_parity(launch):
         async with Client(stdio_client(params, errlog=log), mode='legacy', read_timeout_seconds=30) as client:
             tools = {t.name: t for t in (await client.list_tools()).tools}
             assert set(tools) == {'workspace_status', 'refresh_index', 'search_symbols', 'get_definition',
-                                  'get_references', 'get_dependencies', 'analyse_impact'}
+                                  'get_references', 'get_dependencies', 'analyse_impact',
+                                  'get_proof_context', 'find_lemmas'}
             assert all('schema_version' in tool.output_schema['properties'] for tool in tools.values())
 
             async def call(name, arguments, command):
@@ -79,6 +80,12 @@ def test_stdio_cli_parity(launch):
             assert any(item['source']['qualified_name'] == 'Tiny!Y' for item in references['items'])
             await call('get_dependencies', {'selector': 'Tiny!Y'}, ['dependencies', 'Tiny!Y'])
             await call('analyse_impact', {'selector': symbol['id']}, ['impact', symbol['id']])
+            proof = await call('get_proof_context', {'target': 'Tiny!Claim'}, ['proof-context', 'Tiny!Claim'])
+            assert proof['items'][0]['role'] == 'target'
+            assert any(d['code'] == 'obligation_hypotheses_unavailable' for d in proof['diagnostics'])
+            lemmas = await call('find_lemmas', {'goal': 'Y'}, ['find-lemmas', 'Y'])
+            assert lemmas['items'][0]['symbol']['name'] == 'Claim'
+            assert lemmas['items'][0]['provenance'] == 'heuristic'
             for invalid in ({'limit': 201}, {'limit': True}, {'limit': '50'}, {'snapshot_id': 'missing'}):
                 result = await client.call_tool('search_symbols', {'text': 'X', **invalid})
                 assert result.is_error

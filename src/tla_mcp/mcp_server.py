@@ -64,4 +64,16 @@ def create_server(service: WorkspaceService) -> MCPServer:
         """Explore bounded reverse dependencies in the selected resolution context."""
         return _invoke(service.analyse_impact, selector, snapshot_id, context_id, depth, limit, cursor)
 
+    @server.tool()
+    def get_proof_context(target: str, snapshot_id: str | None = None, context_id: str | None = None,
+                          limit: Limit = 50, cursor: str | None = None) -> Response:
+        """Recover source-level proof hierarchy, conservative hypotheses and explicit justifications."""
+        return _invoke(service.get_proof_context, target, snapshot_id, context_id, limit, cursor)
+
+    @server.tool()
+    def find_lemmas(goal: str, snapshot_id: str | None = None, context_id: str | None = None,
+                    limit: Limit = 50, cursor: str | None = None) -> Response:
+        """Rank indexed theorem candidates heuristically for a formula or search text."""
+        return _invoke(service.find_lemmas, goal, snapshot_id, context_id, limit, cursor)
+
     return server
