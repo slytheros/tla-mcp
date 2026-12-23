@@ -20,7 +20,7 @@ uv run --locked tla-mcp "${args[@]}" proof-context 'ReceiveChronologyProof!Prese
 uv run --locked tla-mcp "${args[@]}" find-lemmas 'SupplyEpisode /\ Next'
 ```
 
-The CLI prints one JSON object per successful command and exits nonzero for invalid requests. Read the `completeness` field and diagnostics when assessing an index refresh or query. A completed refresh may publish partial or unavailable coverage.
+The CLI prints one JSON object per successful command and exits nonzero for invalid requests. The `index` command displays progress on stderr when attached to a terminal, including the number of processed modules, elapsed time, estimated remaining analysis time and the current indexing phase. Read the `completeness` field and diagnostics when assessing an index refresh or query. A completed refresh may publish partial or unavailable coverage.
 
 The state directory defaults to `.tla-mcp-state` within the workspace. Override it with `--state-dir`; `--timeout-seconds` and `--memory-mib` default to 120 and 1024. The optional [workspace configuration](configuration.md) can select source and library directories and narrow execution limits. Use the same launch arguments for all CLI commands and the MCP server so they share the same workspace configuration and database. Restart the server if project configuration changes. A server detects configuration changes before refresh and reports unavailable freshness for its old index until restarted.
 

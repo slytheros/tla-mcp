@@ -9,6 +9,8 @@ from dataclasses import asdict
 from functools import partial
 from pathlib import Path
 
+from tqdm import tqdm
+
 from tla_mcp.config import load_config
 from tla_mcp.domain import ExecutionLimits, ToolchainConfig
 from tla_mcp.main import WorkspaceService
@@ -39,6 +41,16 @@ def parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _index_progress(bar: tqdm, message: str, completed: int, total: int) -> None:
+    # Keep paths with terminal control characters from corrupting the display.
+    message = ''.join(character if character.isprintable() else '?' for character in message)
+    bar.set_postfix_str(message, refresh=False)
+    if total and bar.total is None:
+        bar.reset(total=total)
+    if not total or not bar.update(completed - bar.n):
+        bar.refresh()
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     try:
@@ -53,7 +65,12 @@ def main(argv: list[str] | None = None) -> int:
             create_server(service).run(transport='stdio')
             return 0
         if args.command == 'index':
-            response = service.refresh_index()
+            if sys.stderr.isatty():
+                with tqdm(desc='Indexing', unit='module', dynamic_ncols=True, file=sys.stderr) as bar:
+                    response = service.refresh_index(progress=partial(_index_progress, bar))
+                    bar.set_postfix_str('Index refresh complete')
+            else:
+                response = service.refresh_index()
         elif args.command == 'status':
             response = service.workspace_status()
         else:

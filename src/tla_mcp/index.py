@@ -18,6 +18,9 @@ from tla_mcp.domain import (
 )
 from tla_mcp.workspace import capture, discover
 
+# Message, completed modules and total modules (zero during setup).
+ProgressCallback = Callable[[str, int, int], None]
+
 
 class SemanticAnalyzer(Protocol):
     def analyse(self, context: ResolutionContext, snapshot: Snapshot) -> AnalysisBatch: ...
@@ -119,21 +122,32 @@ class SemanticIndex:
         self.analyzer = analyzer
         self.store = store
 
-    def refresh(self, workspace: WorkspaceConfig) -> Snapshot:
+    def refresh(self, workspace: WorkspaceConfig, *, progress: ProgressCallback | None = None) -> Snapshot:
         config = validate_config(workspace)
+        if progress is not None:
+            progress("Discovering modules", 0, 0)
         contexts = discover(config)
+        if progress is not None:
+            progress("Capturing inputs", 0, 0)
         snapshot = capture(config, contexts)
+        if progress is not None:
+            progress("Loading previous index", 0, 0)
         try:
             previous, stored_batches = self.store.read_generation(snapshot.workspace_id)
         except KeyError:
             previous, stored_batches = None, ()
         previous_batches = {batch.context_id: batch for batch in stored_batches}
         batches = []
-        for context in contexts:
+        total = len(contexts)
+        for completed, context in enumerate(contexts):
             cached = previous_batches.get(context.id)
             if previous and cached and _can_reuse(config, context, previous, snapshot, cached):
+                if progress is not None:
+                    progress(f"Reusing {context.root_module}", completed, total)
                 batch = _rebase(cached, snapshot)
             else:
+                if progress is not None:
+                    progress(f"Analysing {context.root_module}", completed, total)
                 batch = self.analyzer.analyse(context, snapshot)
             if batch.context_id != context.id or batch.snapshot_id != snapshot.id:
                 raise ValueError("Analyzer returned a batch for a different context or snapshot")
@@ -146,5 +160,7 @@ class SemanticIndex:
                 raise ValueError("Source snapshot changed during analysis")
 
         result = tuple(batches)
+        if progress is not None:
+            progress("Publishing index", total, total)
         self.store.replace_snapshot(snapshot, result, contexts=contexts, validate=validate)
         return self.store.open_snapshot(snapshot.workspace_id, snapshot.id)

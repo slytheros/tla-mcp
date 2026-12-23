@@ -18,7 +18,7 @@ from tla_mcp.domain import (
     TraversalItem,
     WorkspaceConfig,
 )
-from tla_mcp.index import SemanticIndex
+from tla_mcp.index import ProgressCallback, SemanticIndex
 from tla_mcp.proof_context import LemmaCandidate, ProofContextItem, ProofQueries
 from tla_mcp.queries import SemanticQueries
 from tla_mcp.workspace import capture, discover
@@ -126,9 +126,11 @@ class WorkspaceService:
         response.items = [{'context_id': key, 'root_module': module} for key, module in modules]
         return response
 
-    def refresh_index(self) -> Response:
+    def refresh_index(self, *, progress: ProgressCallback | None = None) -> Response:
         self._check_config()
-        snapshot = self.index.refresh(self.config)
+        snapshot = self.index.refresh(self.config, progress=progress)
+        if progress is not None:
+            progress("Checking published index", 0, 0)
         return self.workspace_status(snapshot.id)
 
     def _snapshot(self, snapshot_id: str | None) -> tuple[str, _CurrentInputs]:

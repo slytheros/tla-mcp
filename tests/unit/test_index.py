@@ -62,6 +62,26 @@ def test_cold_and_unchanged_refresh(setup):
     assert first.completeness == Completeness.COMPLETE
 
 
+def test_refresh_reports_progress_for_new_and_reused_modules(setup):
+    config, _analyzer, _store, index = setup
+    events = []
+
+    def progress(message, completed, total):
+        events.append((message, completed, total))
+
+    for action in ("Analysing", "Reusing"):
+        events.clear()
+        index.refresh(config, progress=progress)
+        assert events == [
+            ("Discovering modules", 0, 0),
+            ("Capturing inputs", 0, 0),
+            ("Loading previous index", 0, 0),
+            (f"{action} src/A.tla", 0, 2),
+            (f"{action} src/Independent.tla", 1, 2),
+            ("Publishing index", 2, 2),
+        ]
+
+
 def test_reverse_closure_and_snapshot_scoped_reuse(setup):
     config, analyzer, store, index = setup
     first = index.refresh(config)
