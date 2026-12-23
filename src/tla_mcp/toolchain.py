@@ -275,6 +275,7 @@ def run_process(
     stdout_path: Path | None = None,
     cwd: Path | None = None,
     expect_output: bool | None = None,
+    env: dict[str, str] | None = None,
 ) -> RunOutcome:
     """Run a toolchain command, classifying the outcome.
 
@@ -301,6 +302,7 @@ def run_process(
                     stdout=out_fh,
                     stderr=subprocess.PIPE,
                     cwd=cwd,
+                    env=env,
                     timeout=tc.timeout_s,
                     check=False,
                 )
@@ -309,6 +311,7 @@ def run_process(
                 cmd,
                 capture_output=True,
                 cwd=cwd,
+                env=env,
                 timeout=tc.timeout_s,
                 check=False,
             )

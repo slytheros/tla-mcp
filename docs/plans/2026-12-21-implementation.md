@@ -223,9 +223,11 @@ Files: adapters/sany.py, domain.py, tests/integration/test_sany.py, tests/fixtur
 
 Interface: analyse(context: ResolutionContext, snapshot: Snapshot) -> AnalysisBatch. The adapter implements this operation using the frontend selected in Task 0.
 
-- [ ] Tests: fixture operator references follow the correct declaration after scope shadowing; instantiated names respect explicit and default substitutions; identical declarations under different instance contexts have different IDs; local definitions stay within their scope; errors produce partial analysis and diagnostics; invalid or unsupported frontend output produces explicit unavailable coverage.
-- [ ] Implement SANY invocation, safe XML decoding or Java helper decoding, source-span mapping, module/instance/symbol identities and reference/edge production. Use the language tool's actual binding information. Keep unrecognised data at the adapter boundary.
-- [ ] Run uv run --locked pytest tests/integration/test_sany.py -v. Gate: all reference oracle cases pass on the supported input scope.
+- [x] Tests: fixture operator references follow the correct declaration after scope shadowing; instantiated names respect explicit and default substitutions; identical declarations under different instance contexts have different IDs; local definitions stay within their scope; errors produce partial analysis and diagnostics; invalid or unsupported frontend output produces explicit unavailable coverage.
+- [x] Implement SANY invocation, safe XML decoding or Java helper decoding, source-span mapping, module/instance/symbol identities and reference/edge production. Use the language tool's actual binding information. Keep unrecognised data at the adapter boundary.
+- [x] Run uv run --locked pytest tests/integration/test_sany.py -v. Gate: all reference oracle cases pass on the supported input scope.
+
+Completed 23 December 2026. `SanyAdapter(config).analyse(context, snapshot)` uses the selected streaming XML frontend with verified snapshot staging, context-scoped IDs, explicit binding and proof edges, mapped source locations and classified completeness. The Task 2 oracle suite passed all 16 tests after red runs and independent review. The full locked suite passed 135 tests with one existing scratch-fixture skip. Ruff passed. Verification used Java 25.0.5.1 and the pinned tla2tools 1.7.4 JAR (SHA-256 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`). The Java 17 reference baseline was unavailable on this host. Source mapping, default substitutions and remaining XML coverage limitations are documented in `docs/configuration.md`. Task 3 still owns publication and incremental invalidation.
 
 ### Task 3. Persistent and incremental semantic index (R1)
 

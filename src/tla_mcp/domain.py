@@ -4,19 +4,17 @@ Pure data definitions (frozen dataclasses, stdlib only) describing the
 semantic graph extracted from SANY's ``XMLExporter`` output.  No I/O and no
 third-party imports live here.
 
-Identity rules (see docs/design-notes.md):
+Identity rules (see docs/design.md):
 
 * ``uid``  -- the numeric SANY UID as a string.  Unique within a single
-  export run and deterministic for identical inputs, but *not* stable
-  across edits of the spec.
-* ``sid``  -- stable semantic id ``"<module>!<name>"`` where ``<module>``
-  is the SANY location ``filename`` (the module name) and ``<name>`` is the
-  (possibly instance-mangled, e.g. ``Left!CSKAcquiredRecord``) uniquename.
-  Verified duplicate-free over the SlytherOS corpus; when a collision
-  occurs anyway (anonymous parameters without a location, overloaded
-  builtins) the uid is appended as ``"<module>!<name>#<uid>"``.
-* Spans use 1-based lines/columns; ``end_*`` values are **inclusive**
-  (SANY's native convention).
+  export run and deterministic for identical inputs within the supported
+  frontend. Edits of the spec can change these UIDs.
+* Low-level XML exports use a semantic name as ``sid``. It combines the
+  SANY location filename and the uniquename, including any instance prefix.
+  Colliding names include a UID suffix. In an AnalysisBatch, sid/id are
+  opaque identities scoped to the snapshot and resolution context.
+* Spans use 1-based lines/columns with exclusive ends. The XML decoder
+  converts the native inclusive coordinates.
 """
 
 from __future__ import annotations
@@ -50,6 +48,9 @@ class SymbolKind(StrEnum):
     INSTANCE = "instance"
     #: ``BuiltInKind`` -- SANY builtin operator (location ``--TLA+ BUILTINS--``).
     BUILTIN = "builtin"
+    CONSTANT = "constant"
+    VARIABLE = "variable"
+    MODULE_INSTANCE = "module_instance"
 
 
 class RefKind(StrEnum):
@@ -85,6 +86,9 @@ class DiagnosticCode(StrEnum):
     PROOF_DEF_WITHOUT_NODE = "proof_def_without_node"
     EXTENDS_HEURISTIC = "extends_heuristic"
     BODY_REFERENCES_DROPPED = "body_references_dropped"
+    FRONTEND_UNAVAILABLE = "frontend_unavailable"
+    SOURCE_MAPPING_UNAVAILABLE = "source_mapping_unavailable"
+    COVERAGE_LIMITATION = "coverage_limitation"
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,6 +124,20 @@ class Symbol:
     span: SourceSpan | None = None
     #: Raw SANY ``<kind>`` code carried by ``OpDeclNode`` entries.
     kind_code: int | None = None
+    context_id: str | None = None
+    instance_id: str | None = None
+    visibility: str | None = None
+    statement: str | None = None
+
+    @property
+    def id(self) -> str:
+        return self.sid
+
+    @property
+    def qualified_name(self) -> str:
+        if self.kind == SymbolKind.MODULE:
+            return self.name
+        return f"{self.module or 'builtin'}!{self.name}"
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Symbol:
@@ -134,6 +152,10 @@ class Symbol:
             level=int(d.get("level", 0)),
             span=SourceSpan.from_dict(span) if span else None,
             kind_code=d.get("kind_code"),
+            context_id=d.get("context_id"),
+            instance_id=d.get("instance_id"),
+            visibility=d.get("visibility"),
+            statement=d.get("statement"),
         )
 
 
@@ -149,6 +171,7 @@ class Reference:
     kind: RefKind
     module: str
     span: SourceSpan | None = None
+    role: str = "use"
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Reference:
@@ -163,6 +186,7 @@ class Reference:
             kind=RefKind(d["kind"]),
             module=d["module"],
             span=SourceSpan.from_dict(span) if span else None,
+            role=d.get("role", "use"),
         )
 
 
@@ -177,6 +201,9 @@ class InstanceSubstitution:
     value_refs: tuple[Reference, ...] = ()
     #: Literal numerals encountered in the substituted expression, in source order.
     value_literals: tuple[str, ...] = ()
+    value_span: SourceSpan | None = None
+    expression: str | None = None
+    defaulted: bool | None = None
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> InstanceSubstitution:
@@ -186,6 +213,9 @@ class InstanceSubstitution:
             formal_sid=d.get("formal_sid"),
             value_refs=tuple(Reference.from_dict(r) for r in d.get("value_refs", ())),
             value_literals=tuple(d.get("value_literals", ())),
+            value_span=SourceSpan.from_dict(d["value_span"]) if d.get("value_span") else None,
+            expression=d.get("expression"),
+            defaulted=d.get("defaulted"),
         )
 
 
@@ -199,6 +229,11 @@ class ModuleInstance:
     module: str
     span: SourceSpan | None = None
     substitutions: tuple[InstanceSubstitution, ...] = ()
+    context_id: str | None = None
+    parent_id: str | None = None
+    module_id: str | None = None
+    owner_uid: str | None = None
+    instance_path: tuple[str, ...] = ()
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> ModuleInstance:
@@ -210,6 +245,11 @@ class ModuleInstance:
             module=d["module"],
             span=SourceSpan.from_dict(span) if span else None,
             substitutions=tuple(InstanceSubstitution.from_dict(s) for s in d.get("substitutions", ())),
+            context_id=d.get("context_id"),
+            parent_id=d.get("parent_id"),
+            module_id=d.get("module_id"),
+            owner_uid=d.get("owner_uid"),
+            instance_path=tuple(d.get("instance_path", ())),
         )
 
 
@@ -226,6 +266,7 @@ class FactRef:
     operator_tag: str
     kind: str
     span: SourceSpan | None = None
+    target_id: str | None = None
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> FactRef:
@@ -236,6 +277,7 @@ class FactRef:
             operator_tag=d["operator_tag"],
             kind=d["kind"],
             span=SourceSpan.from_dict(span) if span else None,
+            target_id=d.get("target_id"),
         )
 
 
@@ -249,6 +291,7 @@ class DefRef:
     span: SourceSpan | None = None
     #: Enclosing BY clause when the exporter omits the DEF occurrence location.
     clause_span: SourceSpan | None = None
+    target_id: str | None = None
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> DefRef:
@@ -260,6 +303,7 @@ class DefRef:
             ref_tag=d["ref_tag"],
             span=SourceSpan.from_dict(span) if span else None,
             clause_span=SourceSpan.from_dict(clause_span) if clause_span else None,
+            target_id=d.get("target_id"),
         )
 
 
@@ -281,6 +325,7 @@ class ProofStep:
     #: Legacy UID list; BY ONLY is represented by the flag below.
     only: tuple[str, ...] = ()
     by_only: bool = False
+    symbol_id: str | None = None
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> ProofStep:
@@ -296,6 +341,7 @@ class ProofStep:
             defs=tuple(DefRef.from_dict(x) for x in d.get("defs", ())),
             only=tuple(d.get("only", ())),
             by_only=bool(d.get("by_only", False)),
+            symbol_id=d.get("symbol_id"),
         )
 
 
@@ -480,3 +526,52 @@ class Snapshot:
     source_digests: tuple[tuple[str, str], ...]
     toolchain_digest: str
     config_digest: str
+
+
+class Completeness(StrEnum):
+    COMPLETE = "complete"
+    PARTIAL = "partial"
+    UNAVAILABLE = "unavailable"
+
+
+class EdgeKind(StrEnum):
+    CONTAINS = "contains"
+    EXTENDS_MODULE = "extends_module"
+    INSTANTIATES_MODULE = "instantiates_module"
+    SUBSTITUTES = "substitutes"
+    REFERENCES = "references"
+    CITES = "cites"
+    EXPANDS = "expands"
+
+
+class Provenance(StrEnum):
+    RESOLVED = "resolved"
+    CONSERVATIVE = "conservative"
+    HEURISTIC = "heuristic"
+    PROJECT_DECLARED = "project_declared"
+
+
+@dataclass(frozen=True, slots=True)
+class Edge:
+    source_id: str
+    target_id: str
+    kind: EdgeKind
+    provenance: Provenance = Provenance.RESOLVED
+    span: SourceSpan | None = None
+    detail: str | None = None
+    span_kind: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AnalysisBatch:
+    """Semantic graph for one resolution context of the selected snapshot."""
+
+    context_id: str
+    snapshot_id: str
+    symbols: tuple[Symbol, ...] = ()
+    edges: tuple[Edge, ...] = ()
+    diagnostics: tuple[Diagnostic, ...] = ()
+    input_digests: tuple[tuple[str, str], ...] = ()
+    completeness: Completeness = Completeness.UNAVAILABLE
+    instances: tuple[ModuleInstance, ...] = ()
+    proofs: tuple[ProofOutline, ...] = ()
