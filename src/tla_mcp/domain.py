@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 from dataclasses import asdict, dataclass
 from enum import StrEnum
+from pathlib import Path
 from typing import Any
 
 #: Bumped whenever the serialized shape of these types changes.  Cached
@@ -434,3 +435,48 @@ def to_jsonable(result: AnalysisResult) -> dict[str, Any]:
 def result_from_json(data: str | bytes) -> AnalysisResult:
     """Rebuild an :class:`AnalysisResult` from cached JSON."""
     return AnalysisResult.from_dict(json.loads(data))
+
+
+@dataclass(frozen=True, slots=True)
+class ToolchainConfig:
+    """Explicitly approved tool paths; an absent tool remains unconfigured."""
+
+    java: Path | None = None
+    tla2tools_jar: Path | None = None
+    tlapm: Path | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionLimits:
+    enabled: bool = False
+    timeout_seconds: int = 120
+    max_workers: int = 1
+    memory_mib: int = 1024
+
+
+@dataclass(frozen=True, slots=True)
+class WorkspaceConfig:
+    root: Path
+    source_roots: tuple[Path, ...] = (Path("."),)
+    module_search_paths: tuple[Path, ...] = ()
+    toolchain: ToolchainConfig = ToolchainConfig()
+    state_dir: Path = Path(".tla-mcp-state")
+    execution_limits: ExecutionLimits = ExecutionLimits()
+
+
+@dataclass(frozen=True, slots=True)
+class ResolutionContext:
+    id: str
+    #: Workspace-relative file path, including the .tla suffix.
+    root_module: str
+    ordered_library_paths: tuple[Path, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Snapshot:
+    id: str
+    workspace_id: str
+    #: Sorted (logical path, SHA-256 hex digest) pairs, including library inputs.
+    source_digests: tuple[tuple[str, str], ...]
+    toolchain_digest: str
+    config_digest: str

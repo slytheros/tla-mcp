@@ -211,9 +211,11 @@ Files: domain.py, config.py, workspace.py, tests/unit/test_workspace.py, docs/co
 
 Interface: discover(config: WorkspaceConfig) -> tuple[ResolutionContext, ...]; capture(config: WorkspaceConfig, contexts: tuple[ResolutionContext, ...]) -> Snapshot.
 
-- [ ] Tests: same contents and same context produce identical snapshot IDs; edit changes ID; ordered library paths change ID; same-named modules under different roots stay distinct; invalid or escaped symlink paths are rejected; deletion or rename changes the source manifest.
-- [ ] Implement typed configuration, path validation, source discovery, separate resolution contexts and deterministic SHA-256 identities. Capture source and library closure inventories; if the adapter discovers additional libraries, include them before publication.
-- [ ] Run uv run --locked pytest tests/unit/test_workspace.py -v. Gate: deterministic identity and path containment.
+- [x] Tests: same contents and same context produce identical snapshot IDs; edit changes ID; ordered library paths change ID; same-named modules under different roots stay distinct; invalid or escaped symlink paths are rejected; deletion or rename changes the source manifest.
+- [x] Implement typed configuration, path validation, source discovery, separate resolution contexts and deterministic SHA-256 identities. Capture source and library closure inventories; if the adapter discovers additional libraries, include them before publication.
+- [x] Run uv run --locked pytest tests/unit/test_workspace.py -v. Gate: deterministic identity and path containment.
+
+Completed 23 December 2026. The locked workspace suite passed 26 tests after the initial red run and independent review. The full locked suite passed 119 tests with one existing scratch-fixture skip after allowing TLC to open its local RMI socket. The supplemental full-suite run used the host Java 25.0.5.1 and the unchanged pinned tla2tools 1.7.4 JAR (SHA-256 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`). The Java 17 reference toolchain from R0 remains the baseline. See `docs/configuration.md` for discovery, inventory, path approval and the Task 3 publication check.
 
 ### Task 2. Semantic extraction adapter (R1)
 
