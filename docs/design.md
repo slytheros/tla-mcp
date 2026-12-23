@@ -39,11 +39,11 @@ The TLA+ MCP Server is a standalone, local-first development server that provide
 
 #### SANY XML Integration Strategy
 
-The system uses tla2tools 1.7.4's `XMLExporter` as the primary semantic extraction tool:
+The system uses tla2tools 1.7.4's `XMLExporter` as the primary semantic extraction tool. The accepted R0 scope and limitations are recorded in [ADR 0001](decisions/0001-semantic-frontend.md).
 
-- **Streaming parser**: Uses `xml.parsers.expat` for constant memory usage
+- **Streaming parser**: Uses `xml.parsers.expat` to avoid retaining a DOM; memory scales with entries and retained reference tiers
 - **Two-tier reference model**: 
-  - Tier 1: Structural references (exports, proofs, instances) always materialized
+  - Tier 1: Structural references (module symbol inventory, proofs, instances) always materialized
   - Tier 2: Body references streamed via callback or capped inline retention
 - **Memory efficiency**: Multi-gigabyte exports handled without DOM overhead
 
@@ -52,7 +52,7 @@ The system uses tla2tools 1.7.4's `XMLExporter` as the primary semantic extracti
 - **Theorem nodes**: Root theorems with ordered proof step lists
 - **Proof steps**: Individual `<n>` numbered steps with BY clause justifications  
 - **QED detection**: Identified via `$Qed` builtin reference in step definitions
-- **Justification tracking**: Separate handling for facts, definitions, and ONLY clauses
+- **Justification tracking**: Separate handling for facts, definitions, and the BY ONLY flag
 
 ## Component Responsibilities
 

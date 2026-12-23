@@ -1,3 +1,5 @@
+Historical report, superseded 23 December 2026 by docs/r0-trial-final-report.md and docs/decisions/0001-semantic-frontend.md.
+
 # Task 0 Completion Summary
 
 **Status:** ✅ COMPLETE (Infrastructure Ready, Trial Executed with Findings)  

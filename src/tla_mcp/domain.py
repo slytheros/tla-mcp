@@ -80,6 +80,7 @@ class DiagnosticCode(StrEnum):
     UNRESOLVED_REFERENCE = "unresolved_reference"
     MISSING_LOCATION = "missing_location"
     ANONYMOUS_PARAMETER = "anonymous_parameter"
+    PROOF_DEF_LOCATION_UNAVAILABLE = "proof_def_location_unavailable"
     PROOF_DEF_WITHOUT_NODE = "proof_def_without_node"
     EXTENDS_HEURISTIC = "extends_heuristic"
     BODY_REFERENCES_DROPPED = "body_references_dropped"
@@ -87,7 +88,7 @@ class DiagnosticCode(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class SourceSpan:
-    """A 1-based text span; ``end_line``/``end_column`` are inclusive."""
+    """A 1-based text span; ``end_line``/``end_column`` are exclusive."""
 
     path: str
     start_line: int
@@ -173,6 +174,8 @@ class InstanceSubstitution:
     formal_sid: str | None
     #: References appearing inside the substituted value expression.
     value_refs: tuple[Reference, ...] = ()
+    #: Literal numerals encountered in the substituted expression, in source order.
+    value_literals: tuple[str, ...] = ()
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> InstanceSubstitution:
@@ -181,6 +184,7 @@ class InstanceSubstitution:
             formal_name=d["formal_name"],
             formal_sid=d.get("formal_sid"),
             value_refs=tuple(Reference.from_dict(r) for r in d.get("value_refs", ())),
+            value_literals=tuple(d.get("value_literals", ())),
         )
 
 
@@ -242,15 +246,19 @@ class DefRef:
     name: str
     ref_tag: str
     span: SourceSpan | None = None
+    #: Enclosing BY clause when the exporter omits the DEF occurrence location.
+    clause_span: SourceSpan | None = None
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> DefRef:
         span = d.get("span")
+        clause_span = d.get("clause_span")
         return cls(
             uid=d.get("uid"),
             name=d["name"],
             ref_tag=d["ref_tag"],
             span=SourceSpan.from_dict(span) if span else None,
+            clause_span=SourceSpan.from_dict(clause_span) if clause_span else None,
         )
 
 
@@ -269,9 +277,9 @@ class ProofStep:
     span: SourceSpan | None = None
     facts: tuple[FactRef, ...] = ()
     defs: tuple[DefRef, ...] = ()
-    #: UIDs listed under ``<only>``.  Empty for tla2tools 1.7.4: the XML
-    #: export does not distinguish ``BY x`` from ``BY ONLY x``.
+    #: Legacy UID list; BY ONLY is represented by the flag below.
     only: tuple[str, ...] = ()
+    by_only: bool = False
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> ProofStep:
@@ -286,6 +294,7 @@ class ProofStep:
             facts=tuple(FactRef.from_dict(f) for f in d.get("facts", ())),
             defs=tuple(DefRef.from_dict(x) for x in d.get("defs", ())),
             only=tuple(d.get("only", ())),
+            by_only=bool(d.get("by_only", False)),
         )
 
 
@@ -301,6 +310,7 @@ class ProofOutline:
     root_by_facts: tuple[FactRef, ...] = ()
     root_by_defs: tuple[DefRef, ...] = ()
     has_proof_block: bool = False
+    root_by_only: bool = False
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> ProofOutline:
@@ -311,6 +321,7 @@ class ProofOutline:
             root_by_facts=tuple(FactRef.from_dict(f) for f in d.get("root_by_facts", ())),
             root_by_defs=tuple(DefRef.from_dict(x) for x in d.get("root_by_defs", ())),
             has_proof_block=bool(d.get("has_proof_block", False)),
+            root_by_only=bool(d.get("root_by_only", False)),
         )
 
 
@@ -323,8 +334,8 @@ class ModuleInfo:
     is_root: bool
     is_standard: bool
     span: SourceSpan | None = None
-    #: UIDs of the module's exported symbols (direct ``*Ref`` children of
-    #: the ``ModuleNode`` entry).
+    #: Direct ``*Ref`` children of the SANY ModuleNode. This inventory includes
+    #: LOCAL declarations and cannot establish visibility outside the module.
     export_uids: tuple[str, ...] = ()
 
     @classmethod

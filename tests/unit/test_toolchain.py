@@ -211,7 +211,6 @@ class TestCommands:
             "/j/t.jar",
             "tla2sany.xml.XMLExporter",
             "-o",
-            "-t",
             "-I",
             "/inc1",
             "-I",

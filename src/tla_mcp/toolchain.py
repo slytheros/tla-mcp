@@ -2,8 +2,8 @@
 
 Empirically verified facts baked in here (see docs/design-notes.md):
 
-* ``java -jar <jar>`` does **not** work: the tla2tools jar has no
-  Main-Class, so only ``java -cp <jar> <mainclass>`` dispatches correctly.
+* ``java -jar <jar>`` invokes TLC. Use ``java -cp <jar> <mainclass>``
+  to dispatch SANY and its XML exporter.
 * ``tla2sany.xml.XMLExporter`` writes the export to **stdout**; the run
   layer redirects it to a file.
 * ``tla2sany.SANY`` has no ``-I`` flag; module search paths are supplied
@@ -45,6 +45,7 @@ _PARSE_MARKERS = ("Could not parse module", "Parse error", "Illegal character", 
 _SEMANTIC_MARKERS = (
     "Unbound symbol",
     "Semantic Error",
+    "Multiply-defined symbol",
     "is not defined",
     "has no definition",
     "Undefined",
@@ -100,7 +101,7 @@ def discover_toolchain() -> tuple[Toolchain | None, list[str]]:
             f"{ENV_JAVA}=/path/to/java."
         )
     jar_env = os.environ.get(ENV_JAR)
-    jar = Path(jar_env).expanduser() if jar_env else state_dir() / "toolchain" / DEFAULT_JAR_NAME
+    jar = (Path(jar_env).expanduser() if jar_env else state_dir() / "toolchain" / DEFAULT_JAR_NAME).resolve()
     if not jar.is_file():
         errors.append(
             "tla2tools jar not found at "
@@ -188,8 +189,8 @@ def standard_module_source(jar: Path, module: str) -> str | None:
 
 
 def analysis_command(tc: Toolchain, spec: Path, include_dirs: tuple[Path, ...]) -> list[str]:
-    """``java -cp <jar> XMLExporter -o -t [-I dir]... FILE`` (XML to stdout)."""
-    cmd: list[str] = [tc.java, *tc.java_opts, "-cp", str(tc.jar), ANALYSIS_MAIN, "-o", "-t"]
+    """``java -cp <jar> XMLExporter -o [-I dir]... FILE`` (XML to stdout)."""
+    cmd: list[str] = [tc.java, *tc.java_opts, "-cp", str(tc.jar), ANALYSIS_MAIN, "-o"]
     for d in include_dirs:
         cmd += ["-I", str(d)]
     cmd.append(str(spec))
@@ -349,9 +350,9 @@ def run_process(
 
 def run_analysis(tc: Toolchain, spec: Path, include_dirs: tuple[Path, ...], xml_out: Path) -> RunOutcome:
     """Run XMLExporter for ``spec``, writing the export to ``xml_out``."""
-    return run_process(tc, analysis_command(tc, spec, include_dirs), stdout_path=xml_out, cwd=state_dir() / "run")
+    return run_process(tc, analysis_command(tc, spec.resolve(), tuple(p.resolve() for p in include_dirs)), stdout_path=xml_out, cwd=ensure_runtime_dirs() / "run")
 
 
 def run_check(tc: Toolchain, spec: Path, include_dirs: tuple[Path, ...]) -> RunOutcome:
     """Run the SANY semantic checker for ``spec`` (no XML output)."""
-    return run_process(tc, check_command(tc, spec, include_dirs), cwd=state_dir() / "run")
+    return run_process(tc, check_command(tc, spec.resolve(), tuple(p.resolve() for p in include_dirs)), cwd=ensure_runtime_dirs() / "run")

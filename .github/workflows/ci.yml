@@ -1,70 +1,39 @@
 name: CI
-
 on:
   push:
-    branches: [ main ]
+    branches: [main]
   pull_request:
-    branches: [ main ]
+    branches: [main]
 
 jobs:
-  test:
-    name: Test Suite
+  unit:
     runs-on: ubuntu-latest
-    
     steps:
-    - uses: actions/checkout@v4
-    
-    - name: Set up Python
-      uses: actions/setup-python@v5
-      with:
-        python-version: '3.12'
-    
-    - name: Install uv
-      run: |
-        curl -LsSf https://astral.sh/uv/install.sh | sh
-        echo "$HOME/.local/bin" >> $GITHUB_PATH
-    
-    - name: Install dependencies
-      run: |
-        uv sync --locked
-    
-    - name: Run linting
-      run: |
-        uv run ruff check .
-    
-    - name: Run unit tests
-      run: |
-        uv run pytest tests/unit/ -v --tb=short
-    
-    - name: Set up Java 17
-      uses: actions/setup-java@v4
-      with:
-        distribution: 'temurin'
-        java-version: '17'
-    
-    - name: Download tla2tools.jar
-      run: |
-        mkdir -p tools
-        wget -q --timeout=30 https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar -O tools/tla2tools.jar || \
-        wget -q --timeout=30 https://github.com/tlaplus/tla2sany/releases/download/v1.7.4/tla2tools.jar -O tools/tla2tools.jar || \
-        echo "Warning: Could not download tla2tools.jar"
-    
-    - name: Run integration tests (if toolchain available)
-      run: |
-        export TLA_MCP_TOOLS_JAR="${{ github.workspace }}/tools/tla2tools.jar"
-        if [ -f "$TLA_MCP_TOOLS_JAR" ]; then
-          uv run pytest tests/integration/ -v --tb=short
-        else
-          echo "Skipping integration tests: tla2tools.jar not available"
-        fi
-      continue-on-error: true
-    
-    - name: Upload test results
-      if: always()
-      uses: actions/upload-artifact@v4
-      with:
-        name: test-results
-        path: |
-          .pytest_cache/
-          htmlcov/
-        retention-days: 30
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked
+      - run: uv run --locked ruff check .
+      - run: uv run --locked pytest tests/unit -v
+  integration:
+    runs-on: ubuntu-latest
+    env:
+      TLA_MCP_REQUIRE_TOOLCHAIN: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Verify pinned TLA+ tools
+        run: |
+          echo '936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  tools/tla2tools.jar' | sha256sum --check
+          echo "TLA_MCP_JAR=${{ github.workspace }}/tools/tla2tools.jar" >> "$GITHUB_ENV"
+      - run: uv sync --locked
+      - run: uv run --locked pytest tests/integration -v

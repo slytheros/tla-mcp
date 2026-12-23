@@ -30,18 +30,18 @@ The server follows a clean architecture pattern:
 
 ```bash
 # Install dependencies
-uv sync
+uv sync --locked
 
 # Run tests
-uv run pytest
+uv run --locked pytest
 
-# Analyze a TLA+ specification
-uv run tla-mcp --workspace /path/to/project index
+# Run the live semantic fixtures with Java 17 configured
+TLA_MCP_JAR="$PWD/tools/tla2tools.jar" uv run --locked pytest tests/integration/test_sany_feasibility.py -v
 ```
 
 ## Development Status
 
-This project is currently in **R0 (Research & Feasibility)** phase, validating the semantic extraction approach using SANY's XML exporter.
+**R0 (Research & Feasibility)** is complete for the supported scope. The [trial report](docs/r0-trial-final-report.md) and [frontend decision](docs/decisions/0001-semantic-frontend.md) record the measured results and limitations. Workspace indexing and MCP/CLI operations are planned for R1.
 
 For detailed implementation plans and architecture decisions, see:
 - `docs/design.md` - System architecture and design principles

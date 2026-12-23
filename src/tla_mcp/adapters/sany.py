@@ -27,8 +27,8 @@ Verified XML shapes (see docs/design-notes.md and tests/fixtures/xml):
   ``TheoremDefNode`` with a mangled ``<n>Name`` uniquename; the root
   theorem's ``TheoremNode`` carries the ordered ``<steps>`` list.
 * ``BY`` justifications: ``by/facts`` (step/theorem references), ``by/defs``
-  (``DEF name``), ``by/only`` -- but tla2tools 1.7.4 never populates
-  ``<only>``: ``BY x`` and ``BY ONLY x`` are identical in the XML.
+  (``DEF name``), ``by/only`` -- tla2tools 1.7.4 emits an empty
+  ``<only/>`` marker for BY ONLY.
 * QED *is* detectable: a QED step's ``TheoremDefNode`` body is an
   ``OpApplNode`` whose operator is a ``BuiltInKindRef`` to ``$Qed``.
 * ``InstanceNode`` elements (module instantiations) carry no UID; they are
@@ -70,7 +70,7 @@ BUILTIN_FILE = "--TLA+ BUILTINS--"
 QED_BUILTIN = "$Qed"
 #: Elements whose text content we capture (everything else is structure).
 TEXT_TAGS = frozenset(
-    {"UID", "filename", "uniquename", "module", "begin", "end", "level", "arity", "kind", "RootModule"}
+    {"UID", "filename", "uniquename", "module", "begin", "end", "level", "arity", "kind", "RootModule", "IntValue"}
 )
 #: Entry kinds that become domain symbols.
 SYMBOL_KINDS = frozenset(
@@ -127,6 +127,7 @@ class _EntryRec:
     facts: list[dict[str, Any]] = field(default_factory=list)
     defs: list[dict[str, Any]] = field(default_factory=list)
     only_uids: list[str] = field(default_factory=list)
+    by_only: bool = False
     qed_uids: list[str] = field(default_factory=list)
     instances: list[dict[str, Any]] = field(default_factory=list)
 
@@ -137,7 +138,7 @@ def _make_span(loc: dict[str, Any]) -> SourceSpan:
         start_line=int(loc.get("lb", 0)),
         start_column=int(loc.get("cb", 0)),
         end_line=int(loc.get("le", 0)),
-        end_column=int(loc.get("ce", 0)),
+        end_column=int(loc.get("ce", 0)) + 1,
     )
 
 
@@ -200,7 +201,7 @@ class _Walker:
         elif name == "InstanceNode":
             self._inst_stack.append({"depth": depth, "uniquename": None, "module": None, "span": None, "substs": [], "cur": None, "owner": None})
         elif name == "Subst" and self._inst_stack:
-            subst: dict[str, Any] = {"formal": None, "value_refs": []}
+            subst: dict[str, Any] = {"formal": None, "value_refs": [], "value_literals": []}
             self._inst_stack[-1]["substs"].append(subst)
             self._inst_stack[-1]["cur"] = subst
         if self._entry is not None and self._entry.kind is None and name not in ("entry", "UID"):
@@ -253,6 +254,10 @@ class _Walker:
                 self._entry.kind_code = int(text or 0)
         elif name == "RootModule":
             self.root_module = text
+        elif name == "only" and self._entry is not None and self._stack[-1] == "by":
+            self._entry.by_only = True
+        elif name == "IntValue" and self._inst_stack and self._inst_stack[-1]["cur"] is not None:
+            self._inst_stack[-1]["cur"]["value_literals"].append(text)
         elif name.endswith("Ref"):
             self._handle_ref(name, depth)
         elif name == "InstanceNode":
@@ -548,7 +553,7 @@ class _Walker:
                 ref_tag=ref["tag"],
                 kind=ref["refkind"],
                 module=self._module_of(owner),
-                span=_make_span(ref["span"]) if ref["span"] else None,
+                span=_make_span(ref["span"]) if ref["span"] and ref["refkind"] != RefKind.PROOF_DEF else None,
             )
 
         for entry in self.entries:
@@ -615,6 +620,7 @@ class _Walker:
                         formal_name=(formal_target.uniquename or "") if formal_target is not None else "",
                         formal_sid=formal_sym.sid if formal_sym is not None else None,
                         value_refs=tuple(value_refs),
+                        value_literals=tuple(subst["value_literals"]),
                     )
                 )
             instances.append(
@@ -674,7 +680,7 @@ class _Walker:
                         uid=d["uid"],
                         name=(target.uniquename or "") if target is not None else "",
                         ref_tag=d["tag"],
-                        span=_make_span(d["span"]) if d["span"] else None,
+                        clause_span=_make_span(d["span"]) if d["span"] else None,
                     )
                 )
             return tuple(out)
@@ -708,6 +714,7 @@ class _Walker:
                         facts=tuple(fact_ref(f) for f in step_node.facts),
                         defs=def_refs(step_node.defs),
                         only=tuple(step_node.only_uids),
+                        by_only=step_node.by_only,
                     )
                 )
             proofs.append(
@@ -718,11 +725,18 @@ class _Walker:
                     root_by_facts=tuple(fact_ref(f) for f in entry.facts),
                     root_by_defs=def_refs(entry.defs),
                     has_proof_block=bool(entry.step_uids),
+                    root_by_only=entry.by_only,
                 )
             )
 
         # --- diagnostics ----------------------------------------------------
         diagnostics: list[Diagnostic] = []
+        if any(entry.defs for entry in self.entries):
+            diagnostics.append(Diagnostic(
+                code=DiagnosticCode.PROOF_DEF_LOCATION_UNAVAILABLE,
+                severity=Severity.INFO,
+                message="SANY exports DEF targets and their enclosing BY clause, but omits individual DEF occurrence locations",
+            ))
         for ref in dangling[:MAX_DIAGNOSTIC_SAMPLES]:
             diagnostics.append(
                 Diagnostic(

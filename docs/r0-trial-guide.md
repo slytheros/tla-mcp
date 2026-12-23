@@ -1,90 +1,40 @@
-# R0 Feasibility Trial - Execution Guide
-
-This document describes how to execute the R0 (Research & Feasibility) trial as specified in Task 0 of the implementation plan.
-
-## Overview
-
-The R0 trial validates that SANY's XML exporter can provide the semantic information required for:
-- Symbol identity preservation across modules
-- Instance substitution accuracy
-- Proof structure extraction
-- Source location fidelity
-- Memory efficiency on large specifications
+# R0 feasibility trial
 
 ## Prerequisites
 
-### Required Software
+Use Python 3.12+, uv, Java 17, and tla2tools.jar 1.7.4. The checked-in JAR has the same SHA-256 as the SlytherOS toolchain lock. Set the adapter's actual configuration variables.
 
-1. **Java 17** (OpenJDK or Oracle)
-   ```bash
-   java -version  # Should show version 17.x.x
-   ```
-
-2. **tla2tools.jar 1.7.4**
-   - Download from: https://github.com/tlaplus/tlaplus/releases
-   - Or use the automated download script (see below)
-
-3. **Python 3.12+** with uv package manager
-   ```bash
-   uv --version
-   ```
-
-### Environment Setup
-
-The trial expects these environment variables (optional, for custom paths):
-
-```bash
-export TLA_MCP_JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
-export TLA_MCP_TOOLS_JAR=/path/to/tla2tools.jar
-export TLA_MCP_STATE_DIR=/path/to/state/directory
-```
-
-## Execution Methods
-
-### Method 1: Automated Trial Script (Recommended)
-
-Run the complete trial with automated reporting:
-
-```bash
-cd /home/slytheros/checkouts/tla-mcp
-python3 scripts/run_r0_trial.py
-```
-
-This script will:
-1. Check toolchain availability
-2. Run all feasibility tests (bounded to 90 minutes)
-3. Generate a comprehensive trial report in `.r0-trial-results/`
-4. Display summary statistics
-
-### Method 2: Docker Container (Rootless)
-
-Build and run the trial in a rootless Docker container:
-
-```bash
-# Build the image
-docker build -t tla-mcp-r0-trial:latest -f docker/Dockerfile .
-
-# Run the trial (mount project directory)
-docker run --rm -it \
-  -v $(pwd):/workspace \
-  -e TLA_MCP_TOOLS_JAR=/opt/tla/tla2tools.jar \
-  tla-mcp-r0-trial:latest \
-  python3 scripts/run_r0_trial.py
-```
-
-**Note:** The Docker build may take several minutes as it downloads Java and dependencies.
-
-### Method 3: Manual Execution
-
-Run tests directly with pytest:
-
-```bash
-# Sync dependencies
+```sh
+export TLA_MCP_JAVA=/path/to/java17/bin/java
+export TLA_MCP_JAR="$PWD/tools/tla2tools.jar"
+export TLA_MCP_STATE_DIR="$PWD/.tla-mcp-state"
+export TLA_MCP_REQUIRE_TOOLCHAIN=1
 uv sync --locked
-
-# Set environment variables
-export TLA_MCP_TOOLS_JAR=/path/to/tla2tools.jar
-
-# Run feasibility tests
-uv run --locked pytest tests/integration/test_sany_feasibility.py -v --tb=short
+uv run --locked pytest tests/integration/test_sany_feasibility.py -v
 ```
+
+The configured fixture suite requires successful semantic exports, exact expected bindings and source coordinates, distinct substitutions, proof targets, BY ONLY markers, a valid TLC configuration and classified negative controls. A missing toolchain fails when `TLA_MCP_REQUIRE_TOOLCHAIN=1`; developer runs without that flag may skip only when tooling is unavailable.
+
+## Full bounded trial
+
+Use a disposable archive of the interaction suite from SlytherOS revision `bcc5761c9ecbc2d6e77331b2d371c8dbe5b09465`. Supply the trusted `TLAPS.tla` from upstream TLAPM commit `901ae51ed5224f88d43a1a02969cd9be4ed1b48d`, as identified by the SlytherOS toolchain lock. The adapter does not run TLAPM. The oracle checks the source and library digests before execution.
+
+```sh
+mkdir -p /tmp/r0-corpus
+git -C /path/to/SlytherOS archive bcc5761c9ecbc2d6e77331b2d371c8dbe5b09465 models/interaction \
+  | tar -x -C /tmp/r0-corpus
+uv run --locked python scripts/run_r0_trial.py \
+  --interaction /tmp/r0-corpus/models/interaction \
+  --tlaps /path/to/TLAPS.tla
+```
+
+The complete run has a 90-minute deadline and writes a report to `.r0-trial-results/`. It records fixture output, JAR identity, the pinned interaction theorem oracle, source hashes, time, and maximum RSS of the Java and Python processes. The trial does not verify proof obligations.
+
+## Java 17 container
+
+```sh
+docker build -t tla-mcp-r0-trial:latest -f docker/Dockerfile .
+docker run --rm -v "$PWD:/workspace" tla-mcp-r0-trial:latest
+```
+
+For the full run, mount the disposable corpus and separately supplied TLAPS library read-only and pass the same `uv run --locked python scripts/run_r0_trial.py` command with container paths. The container uses a separate temporary uv environment, avoiding host virtual environment changes.

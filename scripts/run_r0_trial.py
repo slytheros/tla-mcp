@@ -1,178 +1,88 @@
 #!/usr/bin/env python3
-"""R0 Feasibility Trial Execution Script."""
+"""Fail-closed execution of the R0 feasibility trial."""
 
+import argparse
+import hashlib
+import os
+import re
+import resource
+import signal
 import subprocess
 import sys
 import time
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Dict, List, Tuple
+
+from tla_mcp.toolchain import discover_toolchain
+
+EXPECTED_JAR = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
 
 
-def run_command(cmd: List[str], timeout: int = 300) -> Tuple[int, str, str]:
-    """Run a command and return exit code, stdout, stderr."""
-    try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
-        return result.returncode, result.stdout, result.stderr
-    except subprocess.TimeoutExpired:
-        return -1, "", "Command timed out"
-    except Exception as e:
-        return -1, "", str(e)
+def run_bounded(command: list[str], root: Path, timeout: float) -> subprocess.CompletedProcess[str]:
+    with subprocess.Popen(
+        command, cwd=root, env={**os.environ, "TLA_MCP_REQUIRE_TOOLCHAIN": "1"},
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+    ) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.communicate()
+            raise
+        return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
 
-def check_toolchain() -> Dict[str, any]:
-    """Check for Java and tla2tools.jar availability."""
-    info = {"java_available": False, "java_version": None, "tla_tools_jar": None, "tla_tools_size": None}
-    
-    exit_code, stdout, stderr = run_command(["java", "-version"], timeout=10)
-    if exit_code == 0:
-        info["java_available"] = True
-        version_line = stderr.split('\n')[0] if stderr else ""
-        info["java_version"] = version_line
-    
-    project_root = Path(__file__).parent.parent
-    possible_locations = [
-        project_root / "tools" / "tla2tools.jar",
-        project_root / ".tla-mcp-state" / "tla2tools.jar",
-        Path.home() / ".tla-mcp" / "tla2tools.jar",
-        Path("/opt/tla/tla2tools.jar"),
-    ]
-    
-    for location in possible_locations:
-        if location.exists():
-            info["tla_tools_jar"] = str(location)
-            info["tla_tools_size"] = location.stat().st_size
-            break
-    
-    return info
-
-
-def run_feasibility_tests() -> Dict[str, any]:
-    """Run the feasibility test suite and capture results."""
-    print("Running SANY feasibility tests...")
-    print(f"Start time: {datetime.now().isoformat()}")
-    
-    start_time = time.time()
-    
-    exit_code, stdout, stderr = run_command(
-        ["uv", "run", "--locked", "pytest", "tests/integration/test_sany_feasibility.py", "-v", "--tb=short"],
-        timeout=5400
-    )
-    
-    duration = time.time() - start_time
-    
-    print(f"End time: {datetime.now().isoformat()}")
-    print(f"Duration: {duration:.2f} seconds")
-    print(f"Exit code: {exit_code}")
-    
-    results = {"exit_code": exit_code, "duration_seconds": duration, "passed": 0, "skipped": 0, "failed": 0, "errors": 0, "stdout": stdout, "stderr": stderr}
-    
-    for line in stdout.split('\n'):
-        if "PASSED" in line:
-            results["passed"] += 1
-        elif "SKIPPED" in line:
-            results["skipped"] += 1
-        elif "FAILED" in line:
-            results["failed"] += 1
-        elif "ERROR" in line:
-            results["errors"] += 1
-    
-    return results
-
-
-def generate_trial_report(toolchain_info: Dict, test_results: Dict) -> str:
-    """Generate a comprehensive trial report."""
-    project_root = Path(__file__).parent.parent
-    report_dir = project_root / ".r0-trial-results"
-    report_dir.mkdir(exist_ok=True)
-    
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    report_file = report_dir / f"r0-trial-report-{timestamp}.md"
-    
-    status = 'COMPLETED' if test_results['exit_code'] == 0 else 'INCOMPLETE'
-    jar_size = f"{toolchain_info['tla_tools_size'] / 1024 / 1024:.2f} MB" if toolchain_info.get('tla_tools_size') else 'N/A'
-    
-    report = f"""# R0 Feasibility Trial Report
-
-**Date:** {datetime.now().isoformat()}  
-**Duration:** {test_results['duration_seconds']:.2f} seconds  
-**Status:** {status}
-
-## Environment
-
-- **Java Available:** {toolchain_info['java_available']}
-- **Java Version:** {toolchain_info.get('java_version', 'N/A')}
-- **tla2tools.jar:** {toolchain_info.get('tla_tools_jar', 'Not found')}
-- **tla2tools.jar Size:** {jar_size}
-
-## Test Results Summary
-
-- **Exit Code:** {test_results['exit_code']}
-- **Duration:** {test_results['duration_seconds']:.2f} seconds
-- **Passed:** {test_results['passed']}
-- **Skipped:** {test_results['skipped']}
-- **Failed:** {test_results['failed']}
-- **Errors:** {test_results['errors']}
-
-## Detailed Test Output
-
-```
-{test_results['stdout'][-5000:] if len(test_results['stdout']) > 5000 else test_results['stdout']}
-```
-"""
-    
-    report_file.write_text(report)
-    print(f"\n✓ Trial report generated: {report_file}")
-    
-    return str(report_file)
-
-
-def main():
-    """Main execution function."""
-    print("=" * 70)
-    print("TLA+ MCP Server - R0 Feasibility Trial")
-    print("=" * 70)
-    print()
-    
-    print("Step 1: Checking toolchain availability...")
-    toolchain_info = check_toolchain()
-    
-    print(f"  Java available: {toolchain_info['java_available']}")
-    if toolchain_info['java_version']:
-        print(f"  Java version: {toolchain_info['java_version']}")
-    
-    if toolchain_info['tla_tools_jar']:
-        print(f"  tla2tools.jar: {toolchain_info['tla_tools_jar']}")
-        print(f"  Size: {toolchain_info['tla_tools_size'] / 1024 / 1024:.2f} MB")
-    else:
-        print("  ⚠ tla2tools.jar not found - tests will be skipped")
-    
-    print()
-    print("Step 2: Running feasibility tests...")
-    test_results = run_feasibility_tests()
-    print()
-    
-    print("Step 3: Generating trial report...")
-    report_path = generate_trial_report(toolchain_info, test_results)
-    print()
-    
-    print("=" * 70)
-    print("TRIAL SUMMARY")
-    print("=" * 70)
-    print(f"Tests passed:  {test_results['passed']}")
-    print(f"Tests skipped: {test_results['skipped']}")
-    print(f"Tests failed:  {test_results['failed']}")
-    print(f"Errors:        {test_results['errors']}")
-    print(f"Duration:      {test_results['duration_seconds']:.2f}s")
-    print()
-    
-    if test_results['exit_code'] == 0:
-        print("✓ Trial completed successfully")
-        return 0
-    else:
-        print("✗ Trial completed with errors or tests failed")
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--interaction", required=True, type=Path)
+    parser.add_argument("--tlaps", required=True, type=Path)
+    parser.add_argument("--report-dir", type=Path)
+    args = parser.parse_args()
+    tc, errors = discover_toolchain()
+    if tc is None:
+        print("; ".join(errors))
         return 1
+    version = subprocess.run([tc.java, "-version"], capture_output=True, text=True, check=True).stderr
+    digest = hashlib.sha256(tc.jar.read_bytes()).hexdigest()
+    if 'version "17.' not in version or digest != EXPECTED_JAR:
+        print(f"Required Java 17 and pinned JAR; found {version.strip()} / {digest}")
+        return 1
+    root = Path(__file__).resolve().parents[1]
+    directory = args.report_dir or root / ".r0-trial-results"
+    directory.mkdir(parents=True, exist_ok=True)
+    command = ["uv", "run", "--locked", "pytest", "tests/integration/test_sany_feasibility.py", "-v"]
+    start = time.monotonic()
+    try:
+        outcome = run_bounded(command, root, 5400)
+        output = outcome.stdout + outcome.stderr
+        status = outcome.returncode
+        if re.search(r"\b[1-9]\d* skipped\b", output):
+            status = 1
+        if status == 0:
+            remaining = max(0.01, 5400 - (time.monotonic() - start))
+            benchmark = run_bounded(
+                [sys.executable, str(root / "scripts/check_r0_interaction.py"),
+                 str(args.interaction.resolve()), str(args.tlaps.resolve())],
+                root, remaining,
+            )
+            output += "\nInteraction oracle\n" + benchmark.stdout + benchmark.stderr
+            status = benchmark.returncode
+    except subprocess.TimeoutExpired:
+        output = "Trial exceeded 90 minutes."
+        status = 1
+    duration = time.monotonic() - start
+    peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
+    report = directory / f"r0-trial-report-{stamp}.md"
+    report.write_text(
+        f"# R0 feasibility trial\n\nJava: {version.strip()}\n\nJAR SHA-256: `{digest}`\n\n"
+        f"Exit: {status}, wall time: {duration:.3f}s, maximum child RSS: {peak} KiB (Linux).\n\n"
+        f"```text\n{output}\n```\n"
+    )
+    print(output)
+    print(f"Report: {report}")
+    return status
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())
