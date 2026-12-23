@@ -1,0 +1,1 @@
+"""Adapters that translate between tla2tools output and the domain model."""

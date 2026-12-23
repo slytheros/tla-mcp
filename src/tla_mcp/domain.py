@@ -1,0 +1,425 @@
+"""Core domain types for tla-mcp.
+
+Pure data definitions (frozen dataclasses, stdlib only) describing the
+semantic graph extracted from SANY's ``XMLExporter`` output.  No I/O and no
+third-party imports live here.
+
+Identity rules (see docs/design-notes.md):
+
+* ``uid``  -- the numeric SANY UID as a string.  Unique within a single
+  export run and deterministic for identical inputs, but *not* stable
+  across edits of the spec.
+* ``sid``  -- stable semantic id ``"<module>!<name>"`` where ``<module>``
+  is the SANY location ``filename`` (the module name) and ``<name>`` is the
+  (possibly instance-mangled, e.g. ``Left!CSKAcquiredRecord``) uniquename.
+  Verified duplicate-free over the SlytherOS corpus; when a collision
+  occurs anyway (anonymous parameters without a location, overloaded
+  builtins) the uid is appended as ``"<module>!<name>#<uid>"``.
+* Spans use 1-based lines/columns; ``end_*`` values are **inclusive**
+  (SANY's native convention).
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass
+from enum import StrEnum
+from typing import Any
+
+#: Bumped whenever the serialized shape of these types changes.  Cached
+#: analysis graphs carry the schema version and are invalidated on mismatch.
+SCHEMA_VERSION = 1
+
+
+class SymbolKind(StrEnum):
+    MODULE = "module"
+    #: ``UserDefinedOpKind`` -- operator definition or instance expansion.
+    OPERATOR = "operator"
+    #: ``OpDeclNode`` -- bound operand declaration (quantified/lambda symbol).
+    BOUND = "bound"
+    #: ``FormalParamNode`` -- module/operator formal parameters.
+    PARAMETER = "parameter"
+    #: ``AssumeDef`` -- ASSUME declaration.
+    ASSUMPTION = "assumption"
+    #: ``TheoremDefNode`` whose uniquename is not ``<n>...``.
+    THEOREM = "theorem"
+    #: ``TheoremDefNode`` whose uniquename matches ``<n>name``.
+    PROOF_STEP = "proof_step"
+    #: ``InstanceNode`` -- module instantiation (``X == INSTANCE M WITH ...``).
+    INSTANCE = "instance"
+    #: ``BuiltInKind`` -- SANY builtin operator (location ``--TLA+ BUILTINS--``).
+    BUILTIN = "builtin"
+
+
+class RefKind(StrEnum):
+    """Why a reference exists, derived from its position in the XML tree."""
+
+    REFERENCE = "reference"
+    MODULE_EXPORT = "module_export"
+    INSTANCE_FORMAL = "instance_formal"
+    INSTANCE_VALUE = "instance_value"
+    THEOREM_DEFINITION = "theorem_definition"
+    ASSUMPTION_DEFINITION = "assumption_definition"
+    #: ``AssumeNode.definition -> AssumeDefRef`` -- a *use* of an ASSUME.
+    ASSUMPTION_USE = "assumption_use"
+    THEOREM_ASSUMPTION = "theorem_assumption"
+    THEOREM_CONCLUSION = "theorem_conclusion"
+    PROOF_STEP_ORDER = "proof_step_order"
+    PROOF_FACT = "proof_fact"
+    PROOF_DEF = "proof_def"
+    PROOF_ONLY = "proof_only"
+
+
+class Severity(StrEnum):
+    INFO = "info"
+    WARNING = "warning"
+    ERROR = "error"
+
+
+class DiagnosticCode(StrEnum):
+    UNRESOLVED_REFERENCE = "unresolved_reference"
+    MISSING_LOCATION = "missing_location"
+    ANONYMOUS_PARAMETER = "anonymous_parameter"
+    PROOF_DEF_WITHOUT_NODE = "proof_def_without_node"
+    EXTENDS_HEURISTIC = "extends_heuristic"
+    BODY_REFERENCES_DROPPED = "body_references_dropped"
+
+
+@dataclass(frozen=True, slots=True)
+class SourceSpan:
+    """A 1-based text span; ``end_line``/``end_column`` are inclusive."""
+
+    path: str
+    start_line: int
+    start_column: int
+    end_line: int
+    end_column: int
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> SourceSpan:
+        return cls(
+            path=d["path"],
+            start_line=int(d["start_line"]),
+            start_column=int(d["start_column"]),
+            end_line=int(d["end_line"]),
+            end_column=int(d["end_column"]),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Symbol:
+    uid: str
+    sid: str
+    kind: SymbolKind
+    name: str
+    module: str
+    arity: int = 0
+    level: int = 0
+    span: SourceSpan | None = None
+    #: Raw SANY ``<kind>`` code carried by ``OpDeclNode`` entries.
+    kind_code: int | None = None
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> Symbol:
+        span = d.get("span")
+        return cls(
+            uid=d["uid"],
+            sid=d["sid"],
+            kind=SymbolKind(d["kind"]),
+            name=d["name"],
+            module=d["module"],
+            arity=int(d.get("arity", 0)),
+            level=int(d.get("level", 0)),
+            span=SourceSpan.from_dict(span) if span else None,
+            kind_code=d.get("kind_code"),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Reference:
+    source_uid: str
+    source_sid: str
+    #: ``None`` when SANY emitted a dangling reference (uid not in context).
+    target_uid: str | None
+    target_sid: str | None
+    target_name: str
+    ref_tag: str
+    kind: RefKind
+    module: str
+    span: SourceSpan | None = None
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> Reference:
+        span = d.get("span")
+        return cls(
+            source_uid=d["source_uid"],
+            source_sid=d["source_sid"],
+            target_uid=d.get("target_uid"),
+            target_sid=d.get("target_sid"),
+            target_name=d["target_name"],
+            ref_tag=d["ref_tag"],
+            kind=RefKind(d["kind"]),
+            module=d["module"],
+            span=SourceSpan.from_dict(span) if span else None,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class InstanceSubstitution:
+    """One ``WITH formal = value`` entry of a module instantiation."""
+
+    formal_uid: str
+    formal_name: str
+    formal_sid: str | None
+    #: References appearing inside the substituted value expression.
+    value_refs: tuple[Reference, ...] = ()
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> InstanceSubstitution:
+        return cls(
+            formal_uid=d["formal_uid"],
+            formal_name=d["formal_name"],
+            formal_sid=d.get("formal_sid"),
+            value_refs=tuple(Reference.from_dict(r) for r in d.get("value_refs", ())),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ModuleInstance:
+    #: ``InstanceNode`` elements carry no UID of their own; ``iid`` is the
+    #: synthetic id ``"<module>!<name>#instance"``.
+    iid: str
+    name: str
+    module_name: str
+    module: str
+    span: SourceSpan | None = None
+    substitutions: tuple[InstanceSubstitution, ...] = ()
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> ModuleInstance:
+        span = d.get("span")
+        return cls(
+            iid=d["iid"],
+            name=d["name"],
+            module_name=d["module_name"],
+            module=d["module"],
+            span=SourceSpan.from_dict(span) if span else None,
+            substitutions=tuple(InstanceSubstitution.from_dict(s) for s in d.get("substitutions", ())),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class FactRef:
+    """One justification inside a ``BY`` clause's ``<facts>`` list.
+
+    ``operator_tag`` records the SANY reference tag (``TheoremDefRef`` for
+    proof steps/theorems, ``BuiltInKindRef`` for tokens like ``TRUE``).
+    """
+
+    uid: str | None
+    name: str
+    operator_tag: str
+    kind: str
+    span: SourceSpan | None = None
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> FactRef:
+        span = d.get("span")
+        return cls(
+            uid=d.get("uid"),
+            name=d["name"],
+            operator_tag=d["operator_tag"],
+            kind=d["kind"],
+            span=SourceSpan.from_dict(span) if span else None,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class DefRef:
+    """One ``DEF name`` justification inside a ``BY`` clause."""
+
+    uid: str | None
+    name: str
+    ref_tag: str
+    span: SourceSpan | None = None
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> DefRef:
+        span = d.get("span")
+        return cls(
+            uid=d.get("uid"),
+            name=d["name"],
+            ref_tag=d["ref_tag"],
+            span=SourceSpan.from_dict(span) if span else None,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ProofStep:
+    node_uid: str
+    def_uid: str
+    #: Uniquename of the step's ``TheoremDefNode``, e.g. ``"<1>HeldSubset"``.
+    name: str
+    #: Proof level parsed from the name; ``None`` for unnumbered steps.
+    level: int | None
+    #: ``True`` when the step's source text is a ``QED`` line.  Derived by
+    #: the XML walker from the ``$Qed`` builtin reference in the step's
+    #: ``TheoremDefNode`` body; the operations layer may confirm from source.
+    is_qed: bool
+    span: SourceSpan | None = None
+    facts: tuple[FactRef, ...] = ()
+    defs: tuple[DefRef, ...] = ()
+    #: UIDs listed under ``<only>``.  Empty for tla2tools 1.7.4: the XML
+    #: export does not distinguish ``BY x`` from ``BY ONLY x``.
+    only: tuple[str, ...] = ()
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> ProofStep:
+        span = d.get("span")
+        return cls(
+            node_uid=d["node_uid"],
+            def_uid=d["def_uid"],
+            name=d["name"],
+            level=d.get("level"),
+            is_qed=bool(d.get("is_qed", False)),
+            span=SourceSpan.from_dict(span) if span else None,
+            facts=tuple(FactRef.from_dict(f) for f in d.get("facts", ())),
+            defs=tuple(DefRef.from_dict(x) for x in d.get("defs", ())),
+            only=tuple(d.get("only", ())),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ProofOutline:
+    """Proof structure of one top-level theorem."""
+
+    theorem_uid: str
+    theorem_sid: str
+    steps: tuple[ProofStep, ...] = ()
+    #: ``BY`` clause attached directly to the THEOREM line (e.g.
+    #: ``THEOREM T == ... BY ONLY SMTT(5)``).
+    root_by_facts: tuple[FactRef, ...] = ()
+    root_by_defs: tuple[DefRef, ...] = ()
+    has_proof_block: bool = False
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> ProofOutline:
+        return cls(
+            theorem_uid=d["theorem_uid"],
+            theorem_sid=d["theorem_sid"],
+            steps=tuple(ProofStep.from_dict(s) for s in d.get("steps", ())),
+            root_by_facts=tuple(FactRef.from_dict(f) for f in d.get("root_by_facts", ())),
+            root_by_defs=tuple(DefRef.from_dict(x) for x in d.get("root_by_defs", ())),
+            has_proof_block=bool(d.get("has_proof_block", False)),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ModuleInfo:
+    uid: str
+    name: str
+    #: SANY location ``filename`` of the module declaration.
+    module_file: str
+    is_root: bool
+    is_standard: bool
+    span: SourceSpan | None = None
+    #: UIDs of the module's exported symbols (direct ``*Ref`` children of
+    #: the ``ModuleNode`` entry).
+    export_uids: tuple[str, ...] = ()
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> ModuleInfo:
+        span = d.get("span")
+        return cls(
+            uid=d["uid"],
+            name=d["name"],
+            module_file=d["module_file"],
+            is_root=bool(d.get("is_root", False)),
+            is_standard=bool(d.get("is_standard", False)),
+            span=SourceSpan.from_dict(span) if span else None,
+            export_uids=tuple(d.get("export_uids", ())),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ExtendsEdge:
+    source: str
+    target: str
+    #: ``"heuristic"`` -- scraped from module source text (EXTENDS is not
+    #: present in the XML export).  ``"instance"`` -- from an XML
+    #: ``InstanceNode`` (authoritative).
+    provenance: str
+    span: SourceSpan | None = None
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> ExtendsEdge:
+        span = d.get("span")
+        return cls(
+            source=d["source"],
+            target=d["target"],
+            provenance=d["provenance"],
+            span=SourceSpan.from_dict(span) if span else None,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Diagnostic:
+    code: str
+    severity: str
+    message: str
+    span: SourceSpan | None = None
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> Diagnostic:
+        span = d.get("span")
+        return cls(
+            code=d["code"],
+            severity=d["severity"],
+            message=d["message"],
+            span=SourceSpan.from_dict(span) if span else None,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class AnalysisResult:
+    """The full semantic bundle for one spec export."""
+
+    root_module: str
+    schema_version: int = SCHEMA_VERSION
+    modules: tuple[ModuleInfo, ...] = ()
+    symbols: tuple[Symbol, ...] = ()
+    references: tuple[Reference, ...] = ()
+    instances: tuple[ModuleInstance, ...] = ()
+    proofs: tuple[ProofOutline, ...] = ()
+    extends: tuple[ExtendsEdge, ...] = ()
+    diagnostics: tuple[Diagnostic, ...] = ()
+    stats: dict[str, Any] = None  # type: ignore[assignment]
+
+    def __post_init__(self) -> None:
+        if self.stats is None:
+            object.__setattr__(self, "stats", {})
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> AnalysisResult:
+        return cls(
+            root_module=d["root_module"],
+            schema_version=int(d.get("schema_version", SCHEMA_VERSION)),
+            modules=tuple(ModuleInfo.from_dict(m) for m in d.get("modules", ())),
+            symbols=tuple(Symbol.from_dict(s) for s in d.get("symbols", ())),
+            references=tuple(Reference.from_dict(r) for r in d.get("references", ())),
+            instances=tuple(ModuleInstance.from_dict(i) for i in d.get("instances", ())),
+            proofs=tuple(ProofOutline.from_dict(p) for p in d.get("proofs", ())),
+            extends=tuple(ExtendsEdge.from_dict(e) for e in d.get("extends", ())),
+            diagnostics=tuple(Diagnostic.from_dict(x) for x in d.get("diagnostics", ())),
+            stats=dict(d.get("stats") or {}),
+        )
+
+
+def to_jsonable(result: AnalysisResult) -> dict[str, Any]:
+    """Serialize an :class:`AnalysisResult` to a JSON-safe dict."""
+    return json.loads(json.dumps(asdict(result)))
+
+
+def result_from_json(data: str | bytes) -> AnalysisResult:
+    """Rebuild an :class:`AnalysisResult` from cached JSON."""
+    return AnalysisResult.from_dict(json.loads(data))
