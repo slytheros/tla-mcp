@@ -1,0 +1,132 @@
+from dataclasses import replace
+from hashlib import sha256
+from pathlib import Path
+
+import pytest
+
+from tla_mcp.adapters.sqlite_store import SQLiteStore
+from tla_mcp.domain import AnalysisBatch, Completeness, Diagnostic, Edge, EdgeKind, Symbol, SymbolKind, WorkspaceConfig
+from tla_mcp.index import SemanticIndex
+from tla_mcp.workspace import capture, discover
+
+
+class Analyzer:
+    def __init__(self):
+        self.calls = []
+        self.mutate = None
+
+    def analyse(self, context, snapshot):
+        self.calls.append(context.root_module)
+        manifest = dict(snapshot.source_digests)
+        paths = [context.root_module]
+        if context.root_module == "src/A.tla":
+            paths.extend(path for path in ("lib/B.tla", "lib/C.tla") if path in manifest)
+        symbols = tuple(
+            Symbol(str(i), sha256(f"{snapshot.id}:{context.id}:symbol:{i}".encode()).hexdigest(),
+                   SymbolKind.MODULE, Path(path).stem, Path(path).stem, context_id=context.id)
+            for i, path in enumerate(paths)
+        )
+        edges = tuple(Edge(symbols[0].id, symbol.id, EdgeKind.EXTENDS_MODULE) for symbol in symbols[1:])
+        partial = context.root_module == "src/A.tla" and "lib/B.tla" not in manifest
+        batch = AnalysisBatch(
+            context.id, snapshot.id, symbols, edges,
+            diagnostics=(Diagnostic("missing", "error", "Missing B"),) if partial else (),
+            input_digests=tuple((path, manifest[path]) for path in paths),
+            completeness=Completeness.PARTIAL if partial else Completeness.COMPLETE,
+        )
+        if self.mutate:
+            self.mutate()
+        return batch
+
+
+@pytest.fixture
+def setup(tmp_path):
+    for path in ("src/A.tla", "src/Independent.tla", "lib/B.tla", "lib/C.tla"):
+        file = tmp_path / path
+        file.parent.mkdir(exist_ok=True)
+        file.write_text(path)
+    config = WorkspaceConfig(tmp_path, (Path("src"),), (Path("lib"),))
+    analyzer = Analyzer()
+    store = SQLiteStore(config)
+    return config, analyzer, store, SemanticIndex(analyzer, store)
+
+
+def test_cold_and_unchanged_refresh(setup):
+    config, analyzer, store, index = setup
+    first = index.refresh(config)
+    assert first == index.refresh(config)
+    assert analyzer.calls == ["src/A.tla", "src/Independent.tla"]
+    batches = store.read_batches(first.id)
+    ids = [s.id for batch in batches for s in batch.symbols]
+    assert len(ids) == len(set(ids)) == 4
+    assert first.completeness == Completeness.COMPLETE
+
+
+def test_reverse_closure_and_snapshot_scoped_reuse(setup):
+    config, analyzer, store, index = setup
+    first = index.refresh(config)
+    (config.root / "lib/C.tla").write_text("changed transitive import")
+    analyzer.calls.clear()
+    second = index.refresh(config)
+    assert analyzer.calls == ["src/A.tla"]
+    fresh = Analyzer()
+    assert store.read_batches(second.id) == tuple(
+        sorted((fresh.analyse(c, second) for c in discover(config)), key=lambda b: b.context_id)
+    )
+    assert store.open_snapshot(first.workspace_id, first.id) == first
+
+
+def test_deletion_removes_edges_and_publishes_partial(setup):
+    config, _analyzer, store, index = setup
+    first = index.refresh(config)
+    (config.root / "lib/B.tla").unlink()
+    second = index.refresh(config)
+    assert second.completeness == Completeness.PARTIAL
+    assert sum(len(b.edges) for b in store.read_batches(second.id)) == 1
+    assert sum(len(b.edges) for b in store.read_batches(first.id)) == 2
+    assert any(b.diagnostics for b in store.read_batches(second.id))
+
+
+def test_source_change_during_analysis_preserves_head(setup):
+    config, analyzer, store, index = setup
+    first = index.refresh(config)
+    source = config.root / "src/A.tla"
+    source.write_text("second")
+    analyzer.mutate = lambda: source.write_text("third")
+    with pytest.raises(ValueError, match="changed"):
+        index.refresh(config)
+    assert store.open_snapshot(first.workspace_id) == first
+
+
+def test_library_reorder_isolated(setup):
+    config, analyzer, store, index = setup
+    first = index.refresh(config)
+    (config.root / "other").mkdir()
+    (config.root / "other/B.tla").write_text("shadow")
+    reordered = replace(config, module_search_paths=(Path("other"), Path("lib")))
+    other_store = SQLiteStore(reordered)
+    analyzer.calls.clear()
+    second = SemanticIndex(analyzer, other_store).refresh(reordered)
+    assert second.workspace_id != first.workspace_id
+    assert analyzer.calls == ["src/A.tla", "src/Independent.tla"]
+    assert store.open_snapshot(first.workspace_id) == first
+
+
+def test_candidate_addition_invalidates_resolution(setup):
+    config, analyzer, _store, index = setup
+    index.refresh(config)
+    (config.root / "src/B.tla").write_text("shadows library")
+    analyzer.calls.clear()
+    index.refresh(config)
+    assert "src/A.tla" in analyzer.calls
+
+
+def test_invalid_batch_input_rejected(setup):
+    config, analyzer, store, index = setup
+    first = index.refresh(config)
+    (config.root / "src/A.tla").write_text("new")
+    snapshot = capture(config, discover(config))
+    batch = analyzer.analyse(discover(config)[0], snapshot)
+    with pytest.raises(ValueError, match="input"):
+        store.replace_snapshot(snapshot, (replace(batch, input_digests=(("outside.tla", "hash"),)),))
+    assert store.open_snapshot(first.workspace_id) == first

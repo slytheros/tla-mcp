@@ -20,12 +20,13 @@ Identity rules (see docs/design.md):
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from enum import StrEnum
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
-#: Bumped whenever the serialized shape of these types changes.  Cached
+#: Bumped whenever the serialized shape changes incompatibly.  Cached
 #: analysis graphs carry the schema version and are invalidated on mismatch.
 SCHEMA_VERSION = 1
 
@@ -128,6 +129,7 @@ class Symbol:
     instance_id: str | None = None
     visibility: str | None = None
     statement: str | None = None
+    comments: str | None = None
 
     @property
     def id(self) -> str:
@@ -156,6 +158,7 @@ class Symbol:
             instance_id=d.get("instance_id"),
             visibility=d.get("visibility"),
             statement=d.get("statement"),
+            comments=d.get("comments"),
         )
 
 
@@ -518,6 +521,12 @@ class ResolutionContext:
     ordered_library_paths: tuple[Path, ...]
 
 
+class Completeness(StrEnum):
+    COMPLETE = "complete"
+    PARTIAL = "partial"
+    UNAVAILABLE = "unavailable"
+
+
 @dataclass(frozen=True, slots=True)
 class Snapshot:
     id: str
@@ -526,12 +535,8 @@ class Snapshot:
     source_digests: tuple[tuple[str, str], ...]
     toolchain_digest: str
     config_digest: str
-
-
-class Completeness(StrEnum):
-    COMPLETE = "complete"
-    PARTIAL = "partial"
-    UNAVAILABLE = "unavailable"
+    # Coverage is publication metadata, independent of the captured input identity.
+    completeness: Completeness = field(default=Completeness.UNAVAILABLE, compare=False)
 
 
 class EdgeKind(StrEnum):
@@ -575,3 +580,30 @@ class AnalysisBatch:
     completeness: Completeness = Completeness.UNAVAILABLE
     instances: tuple[ModuleInstance, ...] = ()
     proofs: tuple[ProofOutline, ...] = ()
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> AnalysisBatch:
+        return cls(
+            context_id=data["context_id"],
+            snapshot_id=data["snapshot_id"],
+            symbols=tuple(Symbol.from_dict(symbol) for symbol in data["symbols"]),
+            edges=tuple(Edge(
+                source_id=edge["source_id"],
+                target_id=edge["target_id"],
+                kind=EdgeKind(edge["kind"]),
+                provenance=Provenance(edge["provenance"]),
+                span=SourceSpan.from_dict(edge["span"]) if edge["span"] else None,
+                detail=edge["detail"],
+                span_kind=edge["span_kind"],
+            ) for edge in data["edges"]),
+            diagnostics=tuple(Diagnostic.from_dict(diagnostic) for diagnostic in data["diagnostics"]),
+            input_digests=tuple(tuple(item) for item in data["input_digests"]),
+            completeness=Completeness(data["completeness"]),
+            instances=tuple(ModuleInstance.from_dict(instance) for instance in data["instances"]),
+            proofs=tuple(ProofOutline.from_dict(proof) for proof in data["proofs"]),
+        )
+
+
+def semantic_identity(snapshot_id: str, context_id: str, kind: str, value: str) -> str:
+    """Create a deterministic identity for a frontend-local declaration."""
+    return sha256(f"{snapshot_id}:{context_id}:{kind}:{value}".encode()).hexdigest()

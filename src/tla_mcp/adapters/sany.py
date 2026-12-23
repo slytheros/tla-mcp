@@ -74,6 +74,7 @@ from tla_mcp.domain import (
     Symbol,
     SymbolKind,
     WorkspaceConfig,
+    semantic_identity,
 )
 from tla_mcp.toolchain import (
     Status,
@@ -999,8 +1000,8 @@ class _Source:
         return "\n".join(selected)
 
 
-def _tokens(text: str):
-    """Yield source tokens with positions, ignoring nested comments and strings."""
+def _tokens(text: str, *, include_comments: bool = False):
+    """Yield source tokens with positions, optionally retaining comments."""
     token = re.compile(r'\(\*|\*\)|\\\*[^\n]*|"(?:\\.|[^"\\])*"|[A-Za-z_][A-Za-z_0-9]*|-{4,}|[^\s]')
     comment = re.compile(r"\(\*|\*\)")
     text = text.expandtabs(8)
@@ -1016,10 +1017,20 @@ def _tokens(text: str):
                 depth += 1 if end.group() == "(*" else -1
             if depth:
                 return
-        elif not value.startswith(('\\*', '"')):
-            line = bisect_right(line_offsets, match.start())
-            column = match.start() - line_offsets[line - 1] + 1
-            yield value, line, column
+            if not include_comments:
+                continue
+            value = text[match.start():offset]
+        elif value.startswith('"') or (value.startswith("\\*") and not include_comments):
+            continue
+        line = bisect_right(line_offsets, match.start())
+        column = match.start() - line_offsets[line - 1] + 1
+        yield value, line, column
+
+
+def _source_comments(text: str) -> str:
+    return "\n".join(
+        token for token, _, _ in _tokens(text, include_comments=True) if token.startswith(("(*", "\\*"))
+    )
 
 
 def _module_header(source: _Source, module: str, start_line: int):
@@ -1086,6 +1097,10 @@ def _def_span(source: _Source, definition: DefRef) -> SourceSpan | None:
     start_line, start_column = position(first)
     end_line, end_column = position(last)
     return SourceSpan(source.path, start_line, start_column, end_line, end_column + len(last[0]))
+
+
+class _SnapshotInputMismatch(ValueError):
+    """A staged source differs from the expected captured input."""
 
 
 class SanyAdapter:
@@ -1156,6 +1171,8 @@ class SanyAdapter:
                 ):
                     return failure(DiagnosticCode.FRONTEND_UNAVAILABLE, "Unrecognized or incomplete SANY XML export")
                 return _build_batch(result, context, snapshot, candidates, jar)
+        except _SnapshotInputMismatch as exc:
+            return failure("snapshot_mismatch", str(exc))
         except (OSError, ValueError, KeyError, IndexError, xml.parsers.expat.ExpatError) as exc:
             return failure(DiagnosticCode.FRONTEND_UNAVAILABLE, str(exc))
 
@@ -1172,7 +1189,7 @@ class SanyAdapter:
             contents = approved.read_bytes()
             digest = sha256(contents).hexdigest()
             if manifest.get(logical) != digest:
-                raise ValueError(f"Source is missing from or changed since snapshot: {logical}")
+                raise _SnapshotInputMismatch(f"Source is missing from or changed since snapshot: {logical}")
             staged = work / path.name
             staged.write_bytes(contents)
             sources[path.stem] = _StagedSource(logical, staged, digest)
@@ -1223,7 +1240,7 @@ def _build_batch(
             ))
 
     def identity(kind: str, value: str) -> str:
-        return sha256(f"{snapshot.id}:{context.id}:{kind}:{value}".encode()).hexdigest()
+        return semantic_identity(snapshot.id, context.id, kind, value)
 
     def mapped(span: SourceSpan | None) -> SourceSpan | None:
         if span is None or span.path == BUILTIN_FILE:
@@ -1325,10 +1342,19 @@ def _build_batch(
         add(parent, iid, EdgeKind.CONTAINS)
         add(iid, target, EdgeKind.INSTANTIATES_MODULE, span, span_kind="instance")
 
+    module_comments = {}
     for symbol in result.symbols:
         mapped_span = mapped(symbol.span)
         statement = sources[symbol.span.path].excerpt(symbol.span) if mapped_span and symbol.span else None
+        comments = None
+        if statement:
+            comments = _source_comments(statement)
         if symbol.kind == SymbolKind.MODULE:
+            if symbol.span and symbol.span.path in sources:
+                path = symbol.span.path
+                if path not in module_comments:
+                    module_comments[path] = _source_comments(sources[path].text)
+                comments = module_comments[path]
             header = headers.get(symbol.uid)
             mapped_span = header[0] if header else mapped_span
             statement = symbol.name
@@ -1357,7 +1383,7 @@ def _build_batch(
         sid = ids[symbol.uid]
         symbols.append(replace(
             symbol, sid=sid, kind=kind, span=mapped_span, context_id=context.id,
-            instance_id=instance_id, visibility=visibility, statement=statement,
+            instance_id=instance_id, visibility=visibility, statement=statement, comments=comments or None,
         ))
         if instance_id:
             instance_members.add(symbol.uid)

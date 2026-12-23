@@ -109,6 +109,13 @@ def _toolchain_digest(toolchain: ToolchainConfig) -> str:
     return _identity(tools)
 
 
+def workspace_identity(config: WorkspaceConfig) -> tuple[str, str]:
+    """Return the workspace and configuration identities without capturing sources."""
+    config = validate_config(config)
+    config_digest = _identity(asdict(config))
+    return _identity((str(config.root), config_digest)), config_digest
+
+
 def capture(config: WorkspaceConfig, contexts: tuple[ResolutionContext, ...]) -> Snapshot:
     """Hash every candidate source/library input without assuming import resolution.
 
@@ -121,8 +128,7 @@ def capture(config: WorkspaceConfig, contexts: tuple[ResolutionContext, ...]) ->
         raise ValueError("Resolution contexts changed or do not belong to this workspace configuration")
     source_digests = _manifest(config, sources, contexts)
     toolchain_digest = _toolchain_digest(config.toolchain)
-    config_digest = _identity(asdict(config))
-    workspace_id = _identity((str(config.root), config_digest))
+    workspace_id, config_digest = workspace_identity(config)
     snapshot_id = _identity(
         (workspace_id, tuple(asdict(context) for context in contexts), source_digests, toolchain_digest)
     )

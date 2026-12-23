@@ -231,13 +231,22 @@ Completed 23 December 2026. `SanyAdapter(config).analyse(context, snapshot)` use
 
 ### Task 3. Persistent and incremental semantic index (R1)
 
-Files: index.py, adapters/sqlite_store.py, tests/unit/test_index.py, tests/integration/test_sqlite_store.py.
+Files: index.py, adapters/sqlite_store.py, tests/unit/test_index.py, tests/integration/test_sqlite_store.py. Shared domain serialization, SANY identity/comment extraction and workspace identity helpers support the index.
 
-Interfaces: refresh(workspace: WorkspaceConfig) -> Snapshot; open_snapshot(workspace_id: str, snapshot_id: str | None = None) -> Snapshot; replace_snapshot(snapshot: Snapshot, batches: tuple[AnalysisBatch, ...]) -> None.
+Interfaces: SemanticIndex(analyzer, store).refresh(workspace: WorkspaceConfig) -> Snapshot; SQLiteStore(workspace).open_snapshot(workspace_id: str, snapshot_id: str | None = None) -> Snapshot; replace_snapshot(snapshot: Snapshot, batches: tuple[AnalysisBatch, ...]) -> None. The store also provides read_generation for a consistent metadata and batch read.
 
-- [ ] Tests: cold build creates one node per semantic identity; unchanged refresh reuses batches; imported module change invalidates reverse closure; deletion removes affected relationships; library reorder invalidates resolution; concurrent reads see only a consistent generation; a source change during indexing rejects publication; simulated database/process interruption preserves the previous head; partial parser result stays explicitly partial.
-- [ ] Implement schema initialization/version checking, transactional generation publishing, batch storage and invalidation using source hashes plus resolved import closure. Handle context changes conservatively by reindexing affected roots. Add reverse-edge and FTS indexes.
-- [ ] Run uv run --locked pytest tests/unit/test_index.py tests/integration/test_sqlite_store.py -v. Gate: no mixed-generation results or obsolete published edges.
+- [x] Tests: cold build creates one node per semantic identity; unchanged refresh reuses batches; imported module change invalidates reverse closure; deletion removes affected relationships; library reorder invalidates resolution; concurrent reads see only a consistent generation; a source change during indexing rejects publication; simulated database/process interruption preserves the previous head; partial parser result stays explicitly partial.
+- [x] Implement schema initialization/version checking, transactional generation publishing, batch storage and invalidation using source hashes plus resolved import closure. Handle context changes conservatively by reindexing affected roots. Add reverse-edge and FTS indexes.
+- [x] Run uv run --locked pytest tests/unit/test_index.py tests/integration/test_sqlite_store.py -v. Gate: no mixed-generation results or obsolete published edges.
+
+Execution approach:
+
+- Allocate a database per approved workspace/configuration. Store manifests and resolved context inputs alongside the indexed graph, proof outlines, module instances and coverage.
+- Compare captured tool identity, context identity, resolved input hashes and candidate path sets before reusing a batch. Reassign every snapshot-scoped reference and symbol ID when carrying a batch forward.
+- Stage rows and validate the current source and tool inventory within the write transaction before advancing the head. Retain previous input snapshots. Retry improved same-snapshot coverage atomically and preserve existing batches of equal or better coverage.
+- Verify reuse against fresh SANY extraction, including proof and substitution identities. Verify rollback with both an exception and an abruptly terminated writer, and test concurrent reads of the published generation.
+
+Completed 23 December 2026. The Task 3 suite passed all 17 tests with the locked Python environment, including real SANY graph reuse, imported module changes, deletion, FTS retrieval, source-change rejection, concurrent reads and exception/process interruption rollback. The full locked regression suite passed 152 tests with one existing scratch-fixture skip. Ruff passed. Independent review findings on same-snapshot coverage, source validation and root input membership were addressed. Verification used Java 25.0.5.1 and the pinned tla2tools 1.7.4 JAR (SHA-256 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`). The Java 17 reference baseline remains unchanged. See `docs/configuration.md` for composition and publication semantics. Verification job and evidence tables remain owned by the verification tasks.
 
 ### Task 4. Semantic navigation, proof references and impact analysis (R1)
 

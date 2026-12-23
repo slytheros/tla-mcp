@@ -1,0 +1,268 @@
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+from dataclasses import replace
+from pathlib import Path
+from threading import Event, Thread
+
+import pytest
+
+from tla_mcp.adapters.sany import SanyAdapter
+from tla_mcp.adapters.sqlite_store import SQLiteStore
+from tla_mcp.domain import (
+    AnalysisBatch,
+    Completeness,
+    Diagnostic,
+    Edge,
+    EdgeKind,
+    ExecutionLimits,
+    Symbol,
+    SymbolKind,
+    ToolchainConfig,
+    WorkspaceConfig,
+)
+from tla_mcp.index import SemanticIndex
+from tla_mcp.toolchain import discover_toolchain
+from tla_mcp.workspace import capture, discover
+
+
+@pytest.fixture
+def setup(tmp_path):
+    (tmp_path / "A.tla").write_text("version 1")
+    config = WorkspaceConfig(tmp_path)
+    store = SQLiteStore(config)
+    context, = discover(config)
+
+    def generation():
+        snapshot = capture(config, (context,))
+        symbols = (
+            Symbol("1", snapshot.id + "1", SymbolKind.OPERATOR, "Foo", "A",
+                   context_id=context.id, statement="Foo == 42", comments="searchable commentary"),
+            Symbol("2", snapshot.id + "2", SymbolKind.OPERATOR, "Bar", "A", context_id=context.id),
+        )
+        batch = AnalysisBatch(context.id, snapshot.id, symbols,
+                              (Edge(symbols[0].id, symbols[1].id, EdgeKind.REFERENCES),),
+                              (Diagnostic("coverage", "warning", "partial result"),),
+                              snapshot.source_digests, Completeness.PARTIAL)
+        return snapshot, (batch,)
+
+    return config, store, generation
+
+
+def test_roundtrip_and_indexes(setup):
+    config, store, generation = setup
+    snapshot, batches = generation()
+    store.replace_snapshot(snapshot, batches)
+    reopened = SQLiteStore(config)
+    assert reopened.open_snapshot(snapshot.workspace_id).completeness == Completeness.PARTIAL
+    assert reopened.read_batches(snapshot.id) == batches
+    with sqlite3.connect(reopened.path) as db:
+        assert db.execute("PRAGMA journal_mode").fetchone() == ("wal",)
+        assert db.execute("SELECT name FROM symbol_fts WHERE symbol_fts MATCH 'Foo'").fetchall() == [("Foo",)]
+        assert db.execute("SELECT name FROM symbol_fts WHERE symbol_fts MATCH 'commentary'").fetchall() == [("Foo",)]
+        assert db.execute("SELECT COUNT(*) FROM edges WHERE target_id=?", (batches[0].symbols[1].id,)).fetchone() == (1,)
+
+
+def test_failed_publication_rolls_back(setup):
+    config, store, generation = setup
+    first, batches = generation()
+    store.replace_snapshot(first, batches)
+    (config.root / "A.tla").write_text("version 2")
+    second, batches = generation()
+
+    def fail():
+        raise RuntimeError("interruption")
+
+    with pytest.raises(RuntimeError, match="interruption"):
+        store.replace_snapshot(second, batches, validate=fail)
+    assert store.open_snapshot(first.workspace_id).id == first.id
+    with pytest.raises(KeyError):
+        store.open_snapshot(first.workspace_id, second.id)
+
+
+def test_concurrent_read_only_sees_published_generation(setup):
+    config, store, generation = setup
+    first, batches = generation()
+    store.replace_snapshot(first, batches)
+    (config.root / "A.tla").write_text("version 2")
+    second, newer = generation()
+    ready, resume = Event(), Event()
+    errors = []
+
+    def pause():
+        ready.set()
+        assert resume.wait(10)
+
+    def publish():
+        try:
+            store.replace_snapshot(second, newer, validate=pause)
+        except (AssertionError, sqlite3.Error, ValueError) as exc:
+            errors.append(exc)
+
+    writer = Thread(target=publish)
+    writer.start()
+    try:
+        assert ready.wait(10)
+        assert store.open_snapshot(first.workspace_id).id == first.id
+        assert store.read_batches(first.id) == batches
+    finally:
+        resume.set()
+        writer.join(10)
+    assert not errors
+    assert store.open_snapshot(first.workspace_id).id == second.id
+    assert store.read_batches(second.id) == newer
+    assert store.read_batches(first.id) == batches
+
+
+def test_invalid_graph_preserves_head(setup):
+    _, store, generation = setup
+    snapshot, batches = generation()
+    store.replace_snapshot(snapshot, batches)
+    batch, = batches
+    invalid = replace(batch, edges=(replace(batch.edges[0], target_id="missing"),))
+    with pytest.raises(ValueError, match="edge"):
+        store.replace_snapshot(snapshot, (invalid,))
+    assert store.read_batches(snapshot.id) == batches
+
+
+def test_schema_version_checked(setup):
+    config, store, _ = setup
+    with sqlite3.connect(store.path) as db:
+        db.execute("UPDATE schema_version SET version=999")
+    with pytest.raises(ValueError, match="schema"):
+        SQLiteStore(config)
+
+
+def test_process_interruption_preserves_head(setup):
+    config, store, generation = setup
+    first, batches = generation()
+    store.replace_snapshot(first, batches)
+    (config.root / "A.tla").write_text("version 2")
+    second, _ = generation()
+    script = """
+import os
+import sys
+from pathlib import Path
+from tla_mcp.adapters.sqlite_store import SQLiteStore
+from tla_mcp.domain import AnalysisBatch, WorkspaceConfig
+from tla_mcp.workspace import capture, discover
+config = WorkspaceConfig(Path(sys.argv[1]))
+store = SQLiteStore(config)
+contexts = discover(config)
+snapshot = capture(config, contexts)
+batches = tuple(AnalysisBatch(c.id, snapshot.id) for c in contexts)
+store.replace_snapshot(snapshot, batches, validate=lambda: os._exit(47))
+"""
+    result = subprocess.run([sys.executable, "-c", script, str(config.root)], check=False)
+    assert result.returncode == 47
+    reopened = SQLiteStore(config)
+    assert reopened.open_snapshot(first.workspace_id).id == first.id
+    assert reopened.read_batches(first.id) == batches
+    with pytest.raises(KeyError):
+        reopened.open_snapshot(first.workspace_id, second.id)
+
+
+def test_sany_reused_batch_matches_fresh_extraction(tmp_path):
+    toolchain, errors = discover_toolchain()
+    if not toolchain:
+        if os.environ.get("TLA_MCP_REQUIRE_TOOLCHAIN") == "1":
+            pytest.fail("; ".join(errors))
+        pytest.skip("; ".join(errors))
+    fixture_dir = Path(__file__).resolve().parents[1] / "fixtures" / "semantics"
+    src = tmp_path / "src"
+    lib = tmp_path / "lib"
+    unrelated = tmp_path / "unrelated"
+    for directory in (src, lib, unrelated):
+        directory.mkdir()
+    for name in ("A", "B", "Counter"):
+        shutil.copyfile(fixture_dir / f"{name}.tla", lib / f"{name}.tla")
+    shutil.copyfile(fixture_dir / "SemanticTest.tla", src / "SemanticTest.tla")
+    with (src / "SemanticTest.tla").open("a") as stream:
+        stream.write("\\* oracle commentary\n")
+    leaf = unrelated / "Leaf.tla"
+    leaf.write_text("---- MODULE Leaf ----\nValue == 1\n====\n")
+    config = WorkspaceConfig(
+        tmp_path, (src, unrelated), (lib,),
+        ToolchainConfig(Path(shutil.which(toolchain.java) or toolchain.java).resolve(), toolchain.jar),
+        execution_limits=ExecutionLimits(enabled=True),
+    )
+    adapter = SanyAdapter(config)
+    store = SQLiteStore(config)
+
+    class CountingAnalyzer:
+        def __init__(self):
+            self.calls = []
+
+        def analyse(self, context, snapshot):
+            self.calls.append(context.root_module)
+            return adapter.analyse(context, snapshot)
+
+    counting = CountingAnalyzer()
+    index = SemanticIndex(counting, store)
+    first = index.refresh(config)
+    context = next(c for c in discover(config) if c.root_module == "src/SemanticTest.tla")
+    original = next(b for b in store.read_batches(first.id) if b.context_id == context.id)
+    assert original.instances and original.proofs
+    assert any("oracle commentary" in (s.comments or "") for s in original.symbols)
+    counting.calls.clear()
+    leaf.write_text("---- MODULE Leaf ----\nValue == 2\n====\n")
+    second = index.refresh(config)
+    assert counting.calls == ["unrelated/Leaf.tla"]
+    cached = next(b for b in store.read_batches(second.id) if b.context_id == context.id)
+    fresh = adapter.analyse(context, second)
+    assert cached == fresh
+    assert {s.id for s in cached.symbols}.isdisjoint({s.id for s in original.symbols})
+
+    counting.calls.clear()
+    (lib / "B.tla").write_text("---- MODULE B ----\nEXTENDS Naturals\nSame(x) == x * 3\n====\n")
+    third = index.refresh(config)
+    assert counting.calls == ["src/SemanticTest.tla"]
+    imported = next(b for b in store.read_batches(third.id) if b.context_id == context.id)
+    assert imported == adapter.analyse(context, third)
+    assert dict(imported.input_digests)["lib/B.tla"] != dict(cached.input_digests)["lib/B.tla"]
+
+    (lib / "B.tla").unlink()
+    fourth = index.refresh(config)
+    invalid = next(b for b in store.read_batches(fourth.id) if b.context_id == context.id)
+    assert invalid.completeness == Completeness.PARTIAL
+    assert not invalid.edges
+    assert invalid.diagnostics
+    assert store.read_generation(third.workspace_id, third.id)[1] == store.read_batches(third.id)
+
+
+def test_same_snapshot_retry_improves_coverage_without_downgrade(setup):
+    _, store, generation = setup
+    snapshot, batches = generation()
+    batch, = batches
+    unavailable = AnalysisBatch(batch.context_id, snapshot.id)
+    store.replace_snapshot(snapshot, (unavailable,))
+    assert store.read_generation(snapshot.workspace_id)[0].completeness == Completeness.UNAVAILABLE
+    store.replace_snapshot(snapshot, batches)
+    store.replace_snapshot(snapshot, (unavailable,))
+    published, graph = store.read_generation(snapshot.workspace_id)
+    assert published.completeness == Completeness.PARTIAL
+    assert graph == batches
+
+
+def test_direct_store_rejects_stale_snapshot(setup):
+    config, store, generation = setup
+    first, batches = generation()
+    store.replace_snapshot(first, batches)
+    (config.root / "A.tla").write_text("version 2")
+    second, newer = generation()
+    (config.root / "A.tla").write_text("version 3")
+    with pytest.raises(ValueError, match="changed"):
+        store.replace_snapshot(second, newer)
+    assert store.open_snapshot(first.workspace_id).id == first.id
+
+
+def test_complete_graph_cannot_omit_its_root_input(setup):
+    _, store, generation = setup
+    snapshot, batches = generation()
+    batch, = batches
+    with pytest.raises(ValueError, match="root module"):
+        store.replace_snapshot(snapshot, (replace(batch, input_digests=()),))
+    with pytest.raises(KeyError):
+        store.open_snapshot(snapshot.workspace_id)

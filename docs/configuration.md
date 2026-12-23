@@ -86,3 +86,48 @@ The adapter preserves SANY's explicit bindings, including bound parameters, loca
 An instance substitution retains its bound formal and value references, expression text and default-substitution indicator when available. Generated default references are labeled with the instance location. Instance expansion symbols retain the INSTANCE declaration span supplied by SANY. XML cannot establish their original declaration locations or all nested and LET instance contexts reliably. Those limitations are reported in diagnostics.
 
 Completeness describes the supported source graph for the selected context. Complete batches have no detected gaps in that graph. Partial batches retain available bindings and report source errors, missing locations, capped body references or unsupported scope. Unavailable batches report tool, snapshot or export failures. External visibility enumeration, implicit proof hypotheses and generated proof obligations require additional analysis beyond Task 2.
+
+## Persistent semantic index
+
+Compose the application with the approved workspace configuration and the SANY
+and SQLite adapters.
+
+```python
+from tla_mcp.adapters.sany import SanyAdapter
+from tla_mcp.adapters.sqlite_store import SQLiteStore
+from tla_mcp.index import SemanticIndex
+
+store = SQLiteStore(config)
+index = SemanticIndex(SanyAdapter(config), store)
+snapshot = index.refresh(config)
+published, batches = store.read_generation(snapshot.workspace_id, snapshot.id)
+```
+
+Each approved configuration has its own `index-<workspace-id>.sqlite3` database
+under the designated state directory. SQLite uses WAL, foreign keys and a schema
+version check. The database retains previous snapshots. Pass an explicit
+snapshot ID to retrieve historical data or omit it to retrieve the published head.
+
+The index reuses a context's semantic batch when its resolved input hashes,
+context identity, toolchain identity and module candidate paths match. Changes
+to imported files, added or deleted candidates that could change resolution,
+and changed library order trigger analysis as needed. When reusing a batch
+across snapshots, all graph, instance and proof identities are regenerated
+using the new snapshot ID. Keep the analyzer's extraction settings fixed for a
+workspace configuration.
+
+The store publishes context graphs, source manifests, diagnostics and coverage
+together in a transaction. It recaptures the inputs immediately before advancing
+the head. An interrupted transaction or a changed source inventory leaves the
+previous snapshot available. Coverage can be complete, partial or unavailable.
+Retries of the same input snapshot can improve coverage, while existing batches
+at an equal or higher coverage level are preserved. Use `read_generation` when
+consuming snapshot metadata and its batches together, so both come from the same
+read transaction.
+
+The semantic index includes forward and reverse edge indexes, symbol lookups
+and FTS5 over symbol names, statements and comments. Module comments are indexed
+with their module, and comments within declaration spans are indexed with their
+symbols. Proof outlines and module substitutions also round trip with the
+analysis batches. Verification job and evidence storage are introduced with the
+verification tasks.
