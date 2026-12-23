@@ -134,13 +134,8 @@ class SemanticQueries:
             fingerprint = _fingerprint(snapshot_id, reader, 'definition', selector, context_id, limit)
             offset = _offset(cursor, fingerprint)
             matches = reader.lookup(selector, context_id)
-            diagnostics = ()
-            if len(matches) > 1:
-                diagnostics = (Diagnostic('ambiguous_selector', Severity.WARNING,
-                                          'Multiple definitions match; select a symbol ID or context.'),)
-            elif not matches:
-                diagnostics = (Diagnostic('symbol_not_found', Severity.INFO, 'No matching definition was indexed.'),)
-            return _page(snapshot_id, reader, contexts, matches[offset:], limit, offset, fingerprint, diagnostics)
+            return _page(snapshot_id, reader, contexts, matches[offset:], limit, offset, fingerprint,
+                         _match_diagnostics(matches))
 
     def traverse(self, snapshot_id: str, symbol_id: str, direction: str, depth: int = 2, limit: int = 50,
                  cursor: str | None = None) -> QueryPage[TraversalItem]:
@@ -162,19 +157,60 @@ class SemanticQueries:
             matches = tuple(s for s in reader.lookup(symbol_id, None) if s.id == symbol_id)
             if len(matches) != 1 or matches[0].context_id is None:
                 raise ValueError('Expected a unique symbol ID in the selected snapshot')
-            context = matches[0].context_id
-            items, truncated, uncertain = _walk(reader, context, symbol_id, direction, depth, offset, limit)
-            diagnostics = (Diagnostic('context_scope', Severity.INFO,
-                                      'Traversal covers only the selected symbol resolution context.'),)
-            if uncertain:
-                diagnostics += (Diagnostic('uncertain_dependencies', Severity.WARNING,
-                                           'Reachable dependencies include conservative or heuristic relationships.'),)
-            return _page(snapshot_id, reader, (context,), items, limit, offset, fingerprint, diagnostics,
-                         depth_truncated=truncated)
+            return _traversal_page(snapshot_id, reader, matches[0], direction, depth, limit, offset,
+                                   fingerprint)
+
+    def navigate(self, snapshot_id: str, selector: str, operation: str, context_id: str | None = None,
+                 depth: int = 2, limit: int = 50, cursor: str | None = None) -> QueryPage:
+        """Resolve and traverse within one published generation, or return candidates."""
+        _bound(depth, 8, 'depth')
+        _bound(limit, 200, 'limit')
+        if not selector:
+            raise ValueError('Selector must not be empty')
+        if operation not in ('references', 'dependencies', 'impact'):
+            raise ValueError('Unknown navigation operation')
+        if operation == 'references' and depth != 1:
+            raise ValueError('References are a direct query with depth 1')
+        with self.store.open_query(snapshot_id) as reader:
+            contexts = _context_ids(reader, context_id)
+            fingerprint = _fingerprint(snapshot_id, reader, 'navigate', operation, selector, context_id, depth, limit)
+            offset = _offset(cursor, fingerprint)
+            matches = reader.lookup(selector, context_id)
+            if len(matches) != 1:
+                return _page(snapshot_id, reader, contexts, matches[offset:], limit, offset, fingerprint,
+                             _match_diagnostics(matches))
+            direction = 'forward' if operation == 'dependencies' else 'reverse'
+            return _traversal_page(snapshot_id, reader, matches[0], direction, depth, limit, offset, fingerprint,
+                                   references_only=operation == 'references')
+
+
+def _match_diagnostics(matches: tuple[Symbol, ...]) -> tuple[Diagnostic, ...]:
+    if len(matches) > 1:
+        return (Diagnostic('ambiguous_selector', Severity.WARNING,
+                           'Multiple definitions match; select a symbol ID or context.'),)
+    if not matches:
+        return (Diagnostic('symbol_not_found', Severity.INFO, 'No matching definition was indexed.'),)
+    return ()
+
+
+def _traversal_page(snapshot_id: str, reader: QueryReader, symbol: Symbol, direction: str, depth: int,
+                    limit: int, offset: int, fingerprint: str, *, references_only: bool = False) -> QueryPage:
+    context = symbol.context_id
+    if context is None:
+        raise ValueError('Symbol has no resolution context')
+    items, truncated, uncertain = _walk(reader, context, symbol.id, direction, depth, offset, limit,
+                                       references_only=references_only)
+    diagnostics = (Diagnostic('context_scope', Severity.INFO,
+                              'Traversal covers only the selected symbol resolution context.'),)
+    if uncertain:
+        diagnostics += (Diagnostic('uncertain_dependencies', Severity.WARNING,
+                                   'Reachable dependencies include conservative or heuristic relationships.'),)
+    return _page(snapshot_id, reader, (context,), items, limit, offset, fingerprint, diagnostics,
+                 depth_truncated=truncated)
 
 
 def _walk(reader: QueryReader, context: str, origin: str, direction: str, depth: int, offset: int,
-          limit: int) -> tuple[tuple[TraversalItem, ...], bool, bool]:
+          limit: int, *, references_only: bool = False) -> tuple[tuple[TraversalItem, ...], bool, bool]:
     # Visit nodes at their shortest distance, preserving distinct reference
     # occurrences and edge kinds even when their endpoints have been visited.
     frontier = [origin]
@@ -186,7 +222,7 @@ def _walk(reader: QueryReader, context: str, origin: str, direction: str, depth:
         following = []
         for current in frontier:
             for edge in reader.adjacent(context, current, direction):
-                if edge in seen_edges:
+                if edge in seen_edges or (references_only and edge.kind == EdgeKind.CONTAINS):
                     continue
                 seen_edges.add(edge)
                 neighbor = edge.target_id if direction == 'forward' else edge.source_id
@@ -203,7 +239,7 @@ def _walk(reader: QueryReader, context: str, origin: str, direction: str, depth:
         frontier = following
         if not frontier:
             break
-    truncated = any(edge not in seen_edges for current in frontier
+    truncated = not references_only and any(edge not in seen_edges for current in frontier
                     for edge in reader.adjacent(context, current, direction))
     # Resolve declaration payloads only for the page being returned. All other
     # graph exploration needs just the compact edge records and their IDs.

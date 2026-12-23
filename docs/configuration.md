@@ -22,7 +22,7 @@ Source roots default to `["."]` and library paths default to an empty list. Both
 
 ## Trusted client configuration
 
-The Python application API is available before the CLI or MCP interfaces are introduced.
+The Python application API is also available directly. For CLI and MCP setup, see [R1 CLI and MCP tools](mcp-tools.md).
 
 ```python
 from pathlib import Path

@@ -1,0 +1,153 @@
+"""Exercise the installed SDK client and CLI against a real semantic index."""
+import asyncio
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from tempfile import TemporaryFile
+
+import pytest
+from mcp import Client, StdioServerParameters
+from mcp.client.stdio import stdio_client
+
+from tla_mcp.toolchain import discover_toolchain
+
+
+@pytest.fixture
+def launch(tmp_path):
+    tc, errors = discover_toolchain()
+    if tc is None:
+        if os.environ.get('TLA_MCP_REQUIRE_TOOLCHAIN') == '1':
+            pytest.fail('; '.join(errors))
+        pytest.skip('; '.join(errors))
+    (tmp_path / 'Tiny.tla').write_text('---- MODULE Tiny ----\nX == TRUE\nY == X\nTHEOREM Claim == Y\n====\n')
+    (tmp_path / 'Other.tla').write_text('---- MODULE Other ----\nX == TRUE\n====\n')
+    return ['-m', 'tla_mcp.main', '--workspace', str(tmp_path), '--java',
+            str(Path(shutil.which(tc.java) or tc.java).resolve()), '--tla2tools-jar', str(tc.jar), '--enable-execution']
+
+
+def cli(launch, *args):
+    process = subprocess.run([sys.executable, *launch, *args], capture_output=True, text=True, check=False)
+    assert process.returncode == 0, process.stderr
+    return json.loads(process.stdout)
+
+
+def test_stdio_cli_parity(launch):
+    async def exercise(log):
+        params = StdioServerParameters(command=sys.executable, args=[*launch, 'serve'])
+        async with Client(stdio_client(params, errlog=log), mode='legacy', read_timeout_seconds=30) as client:
+            tools = {t.name: t for t in (await client.list_tools()).tools}
+            assert set(tools) == {'workspace_status', 'refresh_index', 'search_symbols', 'get_definition',
+                                  'get_references', 'get_dependencies', 'analyse_impact'}
+            assert all('schema_version' in tool.output_schema['properties'] for tool in tools.values())
+
+            async def call(name, arguments, command):
+                result = await client.call_tool(name, arguments)
+                assert not result.is_error, result.content
+                payload = result.structured_content
+                assert {'schema_version', 'snapshot_id', 'completeness', 'items', 'diagnostics', 'next_cursor'} <= payload.keys()
+                assert payload['schema_version'] == 1
+                assert json.loads(result.content[0].text) == payload
+                assert cli(launch, *command) == payload
+                return payload
+
+            await call('workspace_status', {}, ['status'])
+            indexed = await call('refresh_index', {}, ['index'])
+            assert indexed['snapshot_id']
+            definition = await call('get_definition', {'selector': 'Tiny!X'}, ['definition', 'Tiny!X'])
+            symbol, = definition['items']
+            assert symbol['qualified_name'] == 'Tiny!X'
+            assert symbol['id']
+            await call('search_symbols', {'text': 'X'}, ['search', 'X'])
+            candidates = await call('get_dependencies', {'selector': 'X', 'limit': 1},
+                                    ['dependencies', 'X', '--limit', '1'])
+            assert candidates['next_cursor'] and candidates['items'][0]['qualified_name']
+            assert any(d['code'] == 'ambiguous_selector' for d in candidates['diagnostics'])
+            for operation, extra in [('analyse_impact', {}), ('get_definition', {}),
+                                     ('get_dependencies', {'depth': 3})]:
+                result = await client.call_tool(operation, {'selector': 'X', 'limit': 1,
+                                                           'cursor': candidates['next_cursor'], **extra})
+                assert result.is_error and 'cursor' in result.content[0].text.lower()
+            next_page = await call('get_dependencies', {'selector': 'X', 'limit': 1,
+                                                        'cursor': candidates['next_cursor']},
+                                   ['dependencies', 'X', '--limit', '1', '--cursor', candidates['next_cursor']])
+            assert next_page['items'] != candidates['items'] and next_page['next_cursor'] is None
+            references = await call('get_references', {'selector': 'Tiny!X'}, ['references', 'Tiny!X'])
+            assert any(item['source']['qualified_name'] == 'Tiny!Y' for item in references['items'])
+            await call('get_dependencies', {'selector': 'Tiny!Y'}, ['dependencies', 'Tiny!Y'])
+            await call('analyse_impact', {'selector': symbol['id']}, ['impact', symbol['id']])
+            for invalid in ({'limit': 201}, {'limit': True}, {'limit': '50'}, {'snapshot_id': 'missing'}):
+                result = await client.call_tool('search_symbols', {'text': 'X', **invalid})
+                assert result.is_error
+            result = await client.call_tool('get_dependencies', {'selector': 'Tiny!Y', 'depth': 9})
+            assert result.is_error
+
+    with TemporaryFile(mode='w+') as log:
+        asyncio.run(exercise(log))
+        log.seek(0)
+        assert 'rejected arguments' in log.read()
+
+
+def test_cli_rejects_inaccessible_workspace_and_bounds(launch, tmp_path):
+    for args in (['--workspace', str(tmp_path / 'missing'), 'status'], [*launch[2:], 'search', 'X', '--limit', '201']):
+        result = subprocess.run([sys.executable, '-m', 'tla_mcp.main', *args], capture_output=True, text=True, check=False)
+        assert result.returncode != 0
+        assert not result.stdout
+        assert result.stderr
+
+
+def test_slytheros_stdio_navigation(tmp_path):
+    suite_var, tlaps_var = os.environ.get('TLA_MCP_INTERACTION'), os.environ.get('TLA_MCP_TLAPS')
+    if not suite_var or not tlaps_var:
+        if os.environ.get('TLA_MCP_REQUIRE_INTERACTION') == '1':
+            pytest.fail('Set TLA_MCP_INTERACTION and TLA_MCP_TLAPS to pinned R0 inputs')
+        pytest.skip('Pinned SlytherOS interaction and TLAPS.tla paths not configured')
+    tc, errors = discover_toolchain()
+    if tc is None:
+        if os.environ.get('TLA_MCP_REQUIRE_TOOLCHAIN') == '1':
+            pytest.fail('; '.join(errors))
+        pytest.skip('; '.join(errors))
+    suite, tlaps = Path(suite_var), Path(tlaps_var)
+    manifest = ''.join(f'{p.name} {hashlib.sha256(p.read_bytes()).hexdigest()}\n' for p in sorted(suite.glob('*.tla')))
+    assert hashlib.sha256(manifest.encode()).hexdigest() == '9257fee4515ebaf0e556486094f57e6ed3ac7f131902269bd78de0b59945ee3b'
+    assert hashlib.sha256(tlaps.read_bytes()).hexdigest() == '9afe54984062748a0568966434cc0945d682f8cd89fdbc38f73b5579751b0c55'
+    (tmp_path / 'src').mkdir()
+    (tmp_path / 'lib').mkdir()
+    (tmp_path / '.tla-mcp.toml').write_text('source_roots = ["src"]\nmodule_search_paths = ["lib"]\n')
+    shutil.copyfile(suite / 'ReceiveSafety.tla', tmp_path / 'src/ReceiveSafety.tla')
+    for path in suite.glob('*.tla'):
+        if path.name != 'ReceiveSafety.tla':
+            shutil.copyfile(path, tmp_path / 'lib' / path.name)
+    shutil.copyfile(tlaps, tmp_path / 'lib/TLAPS.tla')
+    launch = ['-m', 'tla_mcp.main', '--workspace', str(tmp_path), '--java',
+              str(Path(shutil.which(tc.java) or tc.java).resolve()), '--tla2tools-jar', str(tc.jar), '--enable-execution']
+    executable = Path(sys.executable).with_name('tla-mcp')
+    process = subprocess.run([str(executable), *launch[2:], 'index'], capture_output=True, text=True, check=False)
+    assert process.returncode == 0, process.stderr
+    indexed = json.loads(process.stdout)
+    assert indexed['snapshot_id'] and indexed['completeness'] != 'unavailable'
+
+    async def exercise():
+        async with Client(StdioServerParameters(command=str(executable), args=[*launch[2:], 'serve']), mode='legacy',
+                          read_timeout_seconds=60) as client:
+            target = 'ReceiveChronologyProof!PreserveChronology'
+            definition = await client.call_tool('get_definition', {'selector': target})
+            assert not definition.is_error
+            assert definition.structured_content == cli(launch, 'definition', target)
+            theorem, = definition.structured_content['items']
+            assert theorem['span']['path'] == 'lib/ReceiveChronologyProof.tla'
+            dependencies = await client.call_tool('get_dependencies', {'selector': target, 'depth': 1, 'limit': 200})
+            assert not dependencies.is_error
+            assert dependencies.structured_content == cli(launch, 'dependencies', target, '--depth', '1', '--limit', '200')
+            assert any(i['edge']['kind'] == 'cites' and i['target']['name'] == 'CancelChronology'
+                       for i in dependencies.structured_content['items'])
+            impact = await client.call_tool('analyse_impact', {'selector': theorem['id'], 'depth': 2, 'limit': 200})
+            assert not impact.is_error
+            assert any(i['source']['qualified_name'] == 'ReceiveSafety!InvariantPreservation'
+                       and i['target']['id'] == theorem['id'] and i['edge']['kind'] == 'cites'
+                       for i in impact.structured_content['items'])
+
+    asyncio.run(exercise())

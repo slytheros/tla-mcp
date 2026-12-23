@@ -1,0 +1,73 @@
+"""Command-line configuration and JSON presentation for the R1 service."""
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import sys
+from dataclasses import asdict
+from functools import partial
+from pathlib import Path
+
+from tla_mcp.config import load_config
+from tla_mcp.domain import ExecutionLimits, ToolchainConfig
+from tla_mcp.main import WorkspaceService
+
+
+def parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog='tla-mcp', description='Local TLA+ semantic navigation')
+    parser.add_argument('--workspace', type=Path, required=True, help='Approved workspace directory')
+    parser.add_argument('--java', type=Path, help='Approved absolute Java executable')
+    parser.add_argument('--tla2tools-jar', type=Path, help='Approved absolute tla2tools JAR')
+    parser.add_argument('--state-dir', type=Path, default=Path('.tla-mcp-state'), help='Approved index directory')
+    parser.add_argument('--enable-execution', action='store_true', help='Approve local SANY execution')
+    parser.add_argument('--timeout-seconds', type=int, default=120)
+    parser.add_argument('--memory-mib', type=int, default=1024)
+    commands = parser.add_subparsers(dest='command', required=True)
+    commands.add_parser('index', help='Refresh and publish the semantic index')
+    commands.add_parser('status', help='Inspect published and current inputs')
+    commands.add_parser('serve', help='Run the MCP stdio server')
+    for name in ('search', 'definition', 'references', 'dependencies', 'impact'):
+        command = commands.add_parser(name)
+        command.add_argument('text' if name == 'search' else 'selector')
+        command.add_argument('--snapshot-id')
+        command.add_argument('--context-id')
+        command.add_argument('--limit', type=int, default=50, choices=range(1, 201), metavar='1..200')
+        command.add_argument('--cursor')
+        if name in ('dependencies', 'impact'):
+            command.add_argument('--depth', type=int, default=2, choices=range(1, 9), metavar='1..8')
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parser().parse_args(argv)
+    try:
+        load = partial(load_config, args.workspace, toolchain=ToolchainConfig(args.java, args.tla2tools_jar),
+                             state_dir=args.state_dir, execution_limits=ExecutionLimits(
+                                 enabled=args.enable_execution, timeout_seconds=args.timeout_seconds,
+                                 memory_mib=args.memory_mib))
+        service = WorkspaceService(load(), config_loader=load)
+        if args.command == 'serve':
+            from tla_mcp.mcp_server import create_server
+            logging.basicConfig(level=logging.INFO, stream=sys.stderr)
+            create_server(service).run(transport='stdio')
+            return 0
+        if args.command == 'index':
+            response = service.refresh_index()
+        elif args.command == 'status':
+            response = service.workspace_status()
+        else:
+            operations = {'search': service.search_symbols, 'definition': service.get_definition,
+                          'references': service.get_references, 'dependencies': service.get_dependencies,
+                          'impact': service.analyse_impact}
+            options = {'snapshot_id': args.snapshot_id, 'context_id': args.context_id,
+                       'limit': args.limit, 'cursor': args.cursor}
+            if args.command in ('dependencies', 'impact'):
+                options['depth'] = args.depth
+            response = operations[args.command](getattr(args, 'text', None) if args.command == 'search'
+                                                else args.selector, **options)
+        print(json.dumps(asdict(response), ensure_ascii=True))
+        return 0
+    except (ValueError, KeyError, OSError) as exc:
+        print(f'tla-mcp: {exc}', file=sys.stderr)
+        return 1

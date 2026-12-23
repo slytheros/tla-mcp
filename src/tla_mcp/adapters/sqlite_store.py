@@ -322,10 +322,12 @@ class SQLiteQueryReader:
     def __init__(self, db: sqlite3.Connection, snapshot_id: str):
         self.db = db
         self.snapshot_id = snapshot_id
-        self.contexts = tuple((key, Completeness(status)) for key, status in db.execute(
-            "SELECT context_id, completeness FROM contexts WHERE snapshot_id=? ORDER BY context_id",
+        rows = tuple(db.execute(
+            "SELECT context_id, completeness, root_module FROM contexts WHERE snapshot_id=? ORDER BY context_id",
             (snapshot_id,),
         ))
+        self.contexts = tuple((key, Completeness(status)) for key, status, _ in rows)
+        self.context_modules = tuple((key, module) for key, _, module in rows)
 
     def diagnostics(self, context_ids: tuple[str, ...]) -> tuple[Diagnostic, ...]:
         return tuple(Diagnostic.from_dict(json.loads(payload)) for (payload,) in self.db.execute(

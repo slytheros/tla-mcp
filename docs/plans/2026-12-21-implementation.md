@@ -269,14 +269,23 @@ Completed 23 December 2026. The Task 4 suite passed all 11 tests, including the 
 
 ### Task 5. CLI and MCP vertical slice (R1 release)
 
-Files: cli.py, mcp_server.py, main.py, pyproject.toml, tests/contract/test_tools.py, tests/integration/test_mcp_stdio.py, docs/mcp-tools.md.
+Files: cli.py, mcp_server.py, main.py, queries.py, adapters/sqlite_store.py, pyproject.toml, tests/contract/test_tools.py, tests/integration/test_mcp_stdio.py, docs/mcp-tools.md, README.md.
 
 Interfaces: shared application ports from Tasks 1–4. Tool names in section 3 are public contract names.
 
-- [ ] Tests: stdio initialization and tool discovery work using a supported MCP client; each query returns the versioned envelope; same query through CLI and MCP has equivalent payload; invalid bounds and inaccessible workspaces are rejected; structured data and human-readable fallback agree; ordinary logs do not corrupt stdout transport.
-- [ ] Implement CLI commands index, status, search, definition, references, dependencies, impact and serve; implement R1 MCP tools via the locked SDK and a shared application composition root.
-- [ ] Run uv run --locked pytest tests/contract/test_tools.py tests/integration/test_mcp_stdio.py -v; run uv run --locked ruff check . and the complete R1 test suite. Gate: install in a clean environment, connect via stdio and navigate both a standalone fixture and SlytherOS interaction.
-- [ ] Record R1 limitations, benchmark status and setup commands in README. R1 can now be used for code navigation.
+- [x] Tests: stdio initialization and tool discovery work using a supported MCP client; each query returns the versioned envelope; same query through CLI and MCP has equivalent payload; invalid bounds and inaccessible workspaces are rejected; structured data and human-readable fallback agree; ordinary logs do not corrupt stdout transport.
+- [x] Implement CLI commands index, status, search, definition, references, dependencies, impact and serve; implement R1 MCP tools via the locked SDK and a shared application composition root.
+- [x] Run uv run --locked pytest tests/contract/test_tools.py tests/integration/test_mcp_stdio.py -v; run uv run --locked ruff check . and the complete R1 test suite. Gate: install in a clean environment, connect via stdio and navigate both a standalone fixture and SlytherOS interaction.
+- [x] Record R1 limitations, benchmark status and setup commands in README. R1 can now be used for code navigation.
+
+Execution approach:
+
+- Compose a single approved workspace at launch with the existing SANY adapter, SQLite store, semantic index and query service. Share the versioned JSON envelope across CLI output and MCP structured content and text fallback.
+- Bind the server to trusted command-line configuration, with explicit approval for SANY execution. Inspect project configuration and current input identity for freshness. Preserve published metadata and diagnostics when current capture is unavailable, and require restart after a project configuration change.
+- Resolve graph selectors and traverse the graph in one published read transaction. Return candidates on ambiguity and bind continuation cursors to the original tool, selector, context and bounds. References return direct incoming semantic edges without structural containment.
+- Verify all seven tool contracts using the locked SDK's stdio client. Require the pinned SlytherOS interaction and TLAPS inputs, compare CLI and MCP output, and exercise the installed console entry point in a clean locked environment.
+
+Completed 23 December 2026. The six Task 5 contract and stdio integration tests passed in a clean locked environment, including MCP 2.4.1 initialization, discovery of the seven R1 tools, structured/text and CLI payload equivalence, ambiguity and cursor binding, bounds validation, stderr logging, freshness diagnostics, and pinned SlytherOS interaction navigation through the installed console command. The full locked suite passed 169 tests with one existing scratch-fixture skip. Ruff passed. Independent review identified issues in historical context metadata, selector resolution across transactions, cursor binding and unavailable freshness. These were addressed with regression coverage. Verification used Python 3.15.3, Java 25.0.5.1 and the pinned tla2tools 1.7.4 JAR (SHA-256 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`). The Java 17 reference baseline remains unchanged. See `docs/mcp-tools.md` and `README.md` for R1 setup, contracts and limitations. The full product and paired-agent benchmark remains scheduled for R2.
 
 ### Task 6. Proof context and candidate lemma discovery (R2)
 

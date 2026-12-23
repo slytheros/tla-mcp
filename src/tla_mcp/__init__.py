@@ -1,2 +1,1 @@
-def main() -> None:
-    print("Hello from tla-mcp!")
+"""Standalone TLA+ semantic navigation and MCP server."""

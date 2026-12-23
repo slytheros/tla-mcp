@@ -12,7 +12,7 @@ dependencies = [
 ]
 
 [project.scripts]
-tla-mcp = "tla_mcp:main"
+tla-mcp = "tla_mcp.main:main"
 
 [dependency-groups]
 dev = [

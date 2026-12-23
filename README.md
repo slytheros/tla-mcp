@@ -4,11 +4,7 @@ A standalone, local-first TLA+ development server that provides reliable semanti
 
 ## Overview
 
-This project delivers a Python-based MCP (Model Context Protocol) server for TLA+ specifications with:
-- **Semantic navigation**: Symbol lookup, dependency analysis, and impact assessment
-- **Proof discovery**: Theorem citation tracking and proof context recovery  
-- **Model checking integration**: TLC verification with result classification
-- **Evidence management**: Freshness tracking and project policy integration
+R1 provides semantic navigation through a local CLI and MCP server. It supports symbol lookup, explicit theorem citation tracking, dependency analysis and impact assessment. Later releases add proof context, lemma discovery, model checking and evidence management.
 
 ## Architecture
 
@@ -28,20 +24,26 @@ The server follows a clean architecture pattern:
 
 ## Quick Start
 
+Install with `uv sync --locked`. Configure the approved workspace, Java 17 executable and pinned JAR, then build its semantic index. Run these commands in Bash from this repository.
+
 ```bash
-# Install dependencies
-uv sync --locked
-
-# Run tests
-uv run --locked pytest
-
-# Run the live semantic fixtures with Java 17 configured
-TLA_MCP_JAR="$PWD/tools/tla2tools.jar" uv run --locked pytest tests/integration/test_sany_feasibility.py -v
+args=(--workspace /path/to/project --java /usr/bin/java \
+      --tla2tools-jar "$PWD/tools/tla2tools.jar" --enable-execution)
+uv run --locked tla-mcp "${args[@]}" index
+uv run --locked tla-mcp "${args[@]}" search MyOperator
+uv run --locked tla-mcp "${args[@]}" definition 'MyModule!MyOperator'
+uv run --locked tla-mcp "${args[@]}" serve
 ```
+
+Use the same approved launch settings for the CLI and MCP client. See [CLI and MCP tools](docs/mcp-tools.md) for all commands, server setup, and the JSON contract.
+
+Run the regression suite with `uv run --locked pytest` and lint with `uv run --locked ruff check .`. To require the live semantic fixtures, set `TLA_MCP_JAR="$PWD/tools/tla2tools.jar"` and `TLA_MCP_REQUIRE_TOOLCHAIN=1`.
 
 ## Development Status
 
-**R0 (Research & Feasibility)** is complete for the supported scope. The [trial report](docs/r0-trial-final-report.md) and [frontend decision](docs/decisions/0001-semantic-frontend.md) record the measured results and limitations. Workspace indexing and MCP/CLI operations are planned for R1.
+**R1 (Semantic Navigation)** provides workspace indexing, symbol search, definition lookup, direct references, bounded dependency and impact traversal, and explicit snapshot freshness and coverage via CLI or local stdio MCP. R0's [trial report](docs/r0-trial-final-report.md) documents frontend limitations, including unsupported proof visibility and nested instance cases. R1 exposes source-derived explicit proof references. Proof context and lemma discovery belong to R2, and TLC/TLAPS verification jobs and evidence belong to R3.
+
+The pinned SlytherOS interaction smoke suite checks navigation through CLI and MCP. The full product-suite and paired-agent performance benchmark remains scheduled for R2.
 
 For detailed implementation plans and architecture decisions, see:
 - `docs/design.md` - System architecture and design principles

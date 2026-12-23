@@ -1,0 +1,175 @@
+"""Compose one approved workspace and expose the shared R1 application operations."""
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field
+from typing import Any
+
+from tla_mcp.adapters.sany import SanyAdapter
+from tla_mcp.adapters.sqlite_store import SQLiteStore
+from tla_mcp.config import validate_config
+from tla_mcp.domain import (
+    SCHEMA_VERSION,
+    Completeness,
+    Diagnostic,
+    QueryPage,
+    Severity,
+    Symbol,
+    TraversalItem,
+    WorkspaceConfig,
+)
+from tla_mcp.index import SemanticIndex
+from tla_mcp.queries import SemanticQueries
+from tla_mcp.workspace import capture, discover
+
+
+def _symbol(symbol: Symbol) -> dict[str, Any]:
+    return {**asdict(symbol), 'id': symbol.id, 'qualified_name': symbol.qualified_name}
+
+
+def _item(item: Symbol | TraversalItem) -> dict[str, Any]:
+    if isinstance(item, Symbol):
+        return _symbol(item)
+    return {'edge': asdict(item.edge), 'source': _symbol(item.source),
+            'target': _symbol(item.target), 'distance': item.distance}
+
+
+@dataclass
+class Response:
+    """Versioned JSON envelope for CLI and MCP responses."""
+
+    snapshot_id: str | None
+    workspace_id: str
+    current_snapshot_id: str | None
+    completeness: Completeness
+    items: list[dict[str, Any]] = field(default_factory=list)
+    diagnostics: list[dict[str, Any]] = field(default_factory=list)
+    next_cursor: str | None = None
+    context_ids: list[str] = field(default_factory=list)
+    context_coverage: list[tuple[str, Completeness]] = field(default_factory=list)
+    page_truncated: bool = False
+    depth_truncated: bool = False
+    stale: bool | None = False
+    schema_version: int = SCHEMA_VERSION
+
+
+@dataclass(frozen=True)
+class _CurrentInputs:
+    snapshot_id: str | None
+    modules: tuple[tuple[str, str], ...] = ()
+    diagnostic: Diagnostic | None = None
+
+
+class WorkspaceService:
+    """Bind both transports to the same approved workspace and query semantics."""
+
+    def __init__(self, config: WorkspaceConfig, *, config_loader: Callable[[], WorkspaceConfig] | None = None):
+        self.config = validate_config(config)
+        self.config_loader = config_loader
+        self.store = SQLiteStore(self.config)
+        self.index = SemanticIndex(SanyAdapter(self.config), self.store)
+        self.queries = SemanticQueries(self.store)
+
+    def _check_config(self) -> None:
+        if self.config_loader is not None and self.config_loader() != self.config:
+            raise ValueError('Workspace configuration changed; restart using the approved launch arguments')
+
+    def _current(self) -> _CurrentInputs:
+        try:
+            self._check_config()
+            contexts = discover(self.config)
+            snapshot = capture(self.config, contexts)
+            return _CurrentInputs(snapshot.id, tuple((c.id, c.root_module) for c in contexts))
+        except (ValueError, OSError) as exc:
+            return _CurrentInputs(None, diagnostic=Diagnostic('freshness_unavailable', Severity.WARNING, str(exc)))
+
+    def _response(self, current: _CurrentInputs, page: QueryPage) -> Response:
+        stale = page.snapshot_id != current.snapshot_id if current.snapshot_id is not None else None
+        diagnostics = list(page.diagnostics)
+        if current.diagnostic is not None:
+            diagnostics.append(current.diagnostic)
+        elif stale:
+            diagnostics.append(Diagnostic('stale_snapshot', Severity.WARNING,
+                                          'The selected snapshot differs from current workspace inputs.'))
+        return Response(page.snapshot_id, self.store.workspace_id, current.snapshot_id, page.completeness,
+                        [_item(item) for item in page.items], [asdict(d) for d in diagnostics], page.next_cursor,
+                        list(page.context_ids), list(page.context_coverage), page.page_truncated,
+                        page.depth_truncated, stale)
+
+    def workspace_status(self, snapshot_id: str | None = None) -> Response:
+        current = self._current()
+        try:
+            selected = self.store.open_snapshot(self.store.workspace_id, snapshot_id)
+        except KeyError:
+            if snapshot_id is not None:
+                raise ValueError('Unknown snapshot for approved workspace') from None
+            diagnostics = [Diagnostic('index_missing', Severity.INFO, 'Refresh the index before querying.')]
+            if current.diagnostic is not None:
+                diagnostics.append(current.diagnostic)
+            response = Response(None, self.store.workspace_id, current.snapshot_id, Completeness.UNAVAILABLE,
+                                diagnostics=[asdict(d) for d in diagnostics], stale=None)
+            modules = current.modules
+        else:
+            with self.store.open_query(selected.id) as reader:
+                ids = tuple(key for key, _ in reader.contexts)
+                statuses = {status for _, status in reader.contexts}
+                completeness = next(iter(statuses)) if len(statuses) == 1 else (
+                    Completeness.PARTIAL if statuses else Completeness.COMPLETE)
+                page = QueryPage(selected.id, (), reader.diagnostics(ids), completeness,
+                                 context_ids=ids, context_coverage=reader.contexts)
+                response = self._response(current, page)
+                modules = reader.context_modules
+        response.items = [{'context_id': key, 'root_module': module} for key, module in modules]
+        return response
+
+    def refresh_index(self) -> Response:
+        self._check_config()
+        snapshot = self.index.refresh(self.config)
+        return self.workspace_status(snapshot.id)
+
+    def _snapshot(self, snapshot_id: str | None) -> tuple[str, _CurrentInputs]:
+        current = self._current()
+        try:
+            selected = self.store.open_snapshot(self.store.workspace_id, snapshot_id)
+        except KeyError:
+            raise ValueError('No matching snapshot for approved workspace; refresh the index first') from None
+        return selected.id, current
+
+    def search_symbols(self, text: str, snapshot_id: str | None = None, context_id: str | None = None,
+                       limit: int = 50, cursor: str | None = None) -> Response:
+        selected, current = self._snapshot(snapshot_id)
+        page = self.queries.search(selected, text, limit, cursor, context_id=context_id)
+        return self._response(current, page)
+
+    def get_definition(self, selector: str, snapshot_id: str | None = None, context_id: str | None = None,
+                       limit: int = 50, cursor: str | None = None) -> Response:
+        selected, current = self._snapshot(snapshot_id)
+        page = self.queries.definition(selected, selector, context_id, limit=limit, cursor=cursor)
+        return self._response(current, page)
+
+    def _graph(self, operation: str, selector: str, snapshot_id: str | None, context_id: str | None,
+               depth: int, limit: int, cursor: str | None) -> Response:
+        selected, current = self._snapshot(snapshot_id)
+        page = self.queries.navigate(selected, selector, operation, context_id, depth, limit, cursor)
+        return self._response(current, page)
+
+    def get_references(self, selector: str, snapshot_id: str | None = None, context_id: str | None = None,
+                       limit: int = 50, cursor: str | None = None) -> Response:
+        return self._graph('references', selector, snapshot_id, context_id, 1, limit, cursor)
+
+    def get_dependencies(self, selector: str, snapshot_id: str | None = None, context_id: str | None = None,
+                         depth: int = 2, limit: int = 50, cursor: str | None = None) -> Response:
+        return self._graph('dependencies', selector, snapshot_id, context_id, depth, limit, cursor)
+
+    def analyse_impact(self, selector: str, snapshot_id: str | None = None, context_id: str | None = None,
+                       depth: int = 2, limit: int = 50, cursor: str | None = None) -> Response:
+        return self._graph('impact', selector, snapshot_id, context_id, depth, limit, cursor)
+
+
+def main() -> int:
+    from tla_mcp.cli import main as cli_main
+    return cli_main()
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
