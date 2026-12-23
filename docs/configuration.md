@@ -131,3 +131,48 @@ with their module, and comments within declaration spans are indexed with their
 symbols. Proof outlines and module substitutions also round trip with the
 analysis batches. Verification job and evidence storage are introduced with the
 verification tasks.
+
+## Semantic navigation
+
+Use `SemanticQueries` with the same store as the semantic index.
+
+```python
+from tla_mcp.queries import SemanticQueries
+
+queries = SemanticQueries(store)
+context_id = batches[0].context_id
+matches = queries.definition(snapshot.id, "SomeModule!SomeTheorem", context_id)
+# Select the desired candidate by its opaque ID if the lookup is ambiguous.
+if len(matches.items) == 1 and not matches.next_cursor:
+    dependencies = queries.traverse(snapshot.id, matches.items[0].id, "forward", depth=2)
+    affected = queries.impact(snapshot.id, matches.items[0].id, depth=2)
+```
+
+`search` matches names, qualified names, statements and indexed comments.
+Exact names rank before prefix and other matches, with a stable ordering by
+qualified name, context and symbol ID. Search and definition accept an optional
+context ID. Without one, their results report the coverage of each indexed
+context. Definitions return all matching candidates with an ambiguity diagnostic
+when necessary. Callers select a candidate by ID before exploring its graph.
+
+`traverse` follows forward or reverse edges within the selected symbol's
+resolution context. `impact` follows reverse edges in the same context. Each
+result includes the source and target symbols, edge kind, provenance, occurrence
+span and its precision, and traversal distance. Citation and DEF expansion
+edges remain distinct. Module and proof containment are indexed structural facts.
+When used as dependencies, their implication is conservative. Other uncertain
+edges retain their recorded provenance. SANY does not establish implicit proof
+hypotheses, which remain a later proof-context capability.
+
+Every page includes the snapshot ID, schema version, selected context IDs,
+coverage for each selected context, aggregated completeness and diagnostics.
+Depth and page limits are independent of frontend coverage. The depth defaults
+to 2 and permits values from 1 to 8. The page size defaults to 50 and permits
+values from 1 to 200. Pass `next_cursor` with the same query parameters to get
+another page. A cursor cannot be used across snapshots or after a coverage
+upgrade to the same input snapshot.
+
+The optional pinned SlytherOS navigation test uses the interaction suite and
+trusted TLAPS library from the R0 trial. Set `TLA_MCP_INTERACTION` to the suite
+directory and `TLA_MCP_TLAPS` to the pinned `TLAPS.tla` file. Use
+`TLA_MCP_REQUIRE_INTERACTION=1` to require these inputs during the test run.

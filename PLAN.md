@@ -250,14 +250,22 @@ Completed 23 December 2026. The Task 3 suite passed all 17 tests with the locked
 
 ### Task 4. Semantic navigation, proof references and impact analysis (R1)
 
-Files: queries.py, tests/unit/test_queries.py, tests/integration/test_navigation.py, tests/fixtures/semantics/.
+Files: queries.py, domain.py, adapters/sqlite_store.py, tests/unit/test_queries.py, tests/integration/test_navigation.py, docs/configuration.md. Reuse the existing semantic fixtures.
 
 Interfaces: search(snapshot_id: str, text: str, limit: int = 50, cursor: str | None = None) -> QueryPage; definition(snapshot_id: str, selector: str, context_id: str | None = None) -> QueryPage; traverse(snapshot_id: str, symbol_id: str, direction: str, depth: int = 2, limit: int = 50, cursor: str | None = None) -> QueryPage; impact(snapshot_id: str, symbol_id: str, depth: int = 2, limit: int = 50, cursor: str | None = None) -> QueryPage.
 
-- [ ] Tests: ambiguous same-name references return both qualified candidates; an explicit theorem citation and DEF expansion retain distinct edge kinds; cyclic graph traversal terminates; source location is correct; impact finds reverse dependencies; conservative dependencies carry provenance; partial coverage cannot claim complete impact; cursors cannot cross snapshots; bounds report truncation.
-- [ ] Implement indexed symbol lookup, deterministic ranking, exact source return and bounded BFS/DFS traversal. Use explicit reference graph edges for resolved dependencies and conservative visible/imported context edges where the language tool supports them. Report uncertain edges and limits independently.
-- [ ] Add a SlytherOS integration smoke case that resolves ReceiveChronologyProof!PreserveChronology, finds CancelChronology and links the theorem to ReceiveSafety!InvariantPreservation. Select the interaction context with its required library paths.
-- [ ] Run uv run --locked pytest tests/unit/test_queries.py tests/integration/test_navigation.py -v. Gate: all validated explicit reference edges match the oracle.
+- [x] Tests: ambiguous same-name references return both qualified candidates; an explicit theorem citation and DEF expansion retain distinct edge kinds; cyclic graph traversal terminates; source location is correct; impact finds reverse dependencies; conservative dependencies carry provenance; partial coverage cannot claim complete impact; cursors cannot cross snapshots; bounds report truncation.
+- [x] Implement indexed symbol lookup, deterministic ranking, exact source return and bounded BFS/DFS traversal. Use explicit reference graph edges for resolved dependencies and conservative visible/imported context edges where the language tool supports them. Report uncertain edges and limits independently.
+- [x] Add a SlytherOS integration smoke case that resolves ReceiveChronologyProof!PreserveChronology, finds CancelChronology and links the theorem to ReceiveSafety!InvariantPreservation. Select the interaction context with its required library paths.
+- [x] Run uv run --locked pytest tests/unit/test_queries.py tests/integration/test_navigation.py -v. Gate: all validated explicit reference edges match the oracle.
+
+Execution approach:
+
+- Compose `SemanticQueries(store)` with the persistent index. Resolve opaque IDs and exact qualified names before matching short names. Search name prefixes and indexed statement/comment text, with stable ordering. Read graph data and per-context coverage in one SQLite transaction.
+- Traverse forward or reverse edges using bounded breadth-first search. Return source and target symbols, occurrence spans, depth and provenance. Treat dependency implications of structural containment conservatively. Explicit citations and DEF expansions keep their own edge kinds. Implicit proof hypotheses remain a Task 6 capability.
+- Report the selected context scope, per-context completeness, page and depth limits separately. Bind cursors to the snapshot, published coverage vector and query parameters, including ordering and bounds. Use the context containing `ReceiveSafety` to validate the imported chronology theorem and reverse citation chain.
+
+Completed 23 December 2026. The Task 4 suite passed all 11 tests, including the pinned SlytherOS interaction oracle covering ten qualified theorem citations with exact token spans, both DEF targets and the reverse chain through `ReceiveSafety!InvariantPreservation` to `ReceiveSafety!Safety`. The full locked regression suite passed 163 tests with one existing scratch-fixture skip and Ruff passed. Independent review identified qualified-name precedence and SQLite index selection issues. Both were addressed, with a regression test for qualified-name collisions. A local spot check of the same interaction graph reduced a depth-eight, 50-item module traversal from 19.36 seconds to 0.31 seconds. This measurement is preliminary and the formal performance benchmark remains in Task 7. Verification used Java 25.0.5.1 and the pinned tla2tools 1.7.4 JAR (SHA-256 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`). The reference Java 17 baseline remains unchanged. See `docs/configuration.md` for query composition, scope, cursor semantics and smoke-test input variables.
 
 ### Task 5. CLI and MCP vertical slice (R1 release)
 

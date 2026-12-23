@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -10,7 +11,16 @@ from dataclasses import asdict
 from pathlib import Path
 
 from tla_mcp.config import contained_path, validate_config
-from tla_mcp.domain import AnalysisBatch, Completeness, ResolutionContext, Snapshot, WorkspaceConfig
+from tla_mcp.domain import (
+    AnalysisBatch,
+    Completeness,
+    Diagnostic,
+    Edge,
+    ResolutionContext,
+    Snapshot,
+    Symbol,
+    WorkspaceConfig,
+)
 from tla_mcp.index import coverage
 from tla_mcp.workspace import capture, discover, workspace_identity
 
@@ -68,6 +78,7 @@ CREATE TABLE IF NOT EXISTS symbols (
     FOREIGN KEY (snapshot_id, context_id) REFERENCES contexts(snapshot_id, context_id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS symbols_name ON symbols(snapshot_id, name);
+CREATE INDEX IF NOT EXISTS symbols_id ON symbols(snapshot_id, id);
 CREATE INDEX IF NOT EXISTS symbols_qualified ON symbols(snapshot_id, qualified_name);
 CREATE INDEX IF NOT EXISTS symbols_module ON symbols(snapshot_id, module, path);
 CREATE VIRTUAL TABLE IF NOT EXISTS symbol_fts USING fts5(
@@ -191,6 +202,16 @@ class SQLiteStore:
             snapshot = self._open_snapshot(db, workspace_id, snapshot_id)
             return snapshot, self._read_batches(db, snapshot.id)
 
+    @contextmanager
+    def open_query(self, snapshot_id: str) -> Iterator[SQLiteQueryReader]:
+        """Pin query metadata, symbols and edges to the same read transaction."""
+        with self._connect() as db:
+            db.execute("BEGIN")
+            if db.execute("SELECT 1 FROM snapshots WHERE id=? AND workspace_id=?",
+                          (snapshot_id, self.workspace_id)).fetchone() is None:
+                raise KeyError(snapshot_id)
+            yield SQLiteQueryReader(db, snapshot_id)
+
     def replace_snapshot(
         self, snapshot: Snapshot, batches: tuple[AnalysisBatch, ...], *,
         contexts: tuple[ResolutionContext, ...] = (), validate: Callable[[], None] | None = None,
@@ -293,3 +314,85 @@ class SQLiteStore:
         db.executemany("INSERT INTO diagnostics VALUES (?, ?, ?, ?, ?, ?)",
                        ((*key, i, d.code, d.severity, json.dumps(asdict(d)))
                         for i, d in enumerate(batch.diagnostics)))
+
+
+class SQLiteQueryReader:
+    """Indexed graph reads scoped to an existing SQLite read transaction."""
+
+    def __init__(self, db: sqlite3.Connection, snapshot_id: str):
+        self.db = db
+        self.snapshot_id = snapshot_id
+        self.contexts = tuple((key, Completeness(status)) for key, status in db.execute(
+            "SELECT context_id, completeness FROM contexts WHERE snapshot_id=? ORDER BY context_id",
+            (snapshot_id,),
+        ))
+
+    def diagnostics(self, context_ids: tuple[str, ...]) -> tuple[Diagnostic, ...]:
+        return tuple(Diagnostic.from_dict(json.loads(payload)) for (payload,) in self.db.execute(
+            "SELECT payload FROM diagnostics WHERE snapshot_id=? AND context_id IN ("
+            + ",".join("?" for _ in context_ids) + ") ORDER BY context_id, ordinal",
+            (self.snapshot_id, *context_ids),
+        ))
+
+    def lookup(self, selector: str, context_id: str | None) -> tuple[Symbol, ...]:
+        scope = "snapshot_id=?" + (" AND context_id=?" if context_id is not None else "")
+        params = (self.snapshot_id,) if context_id is None else (self.snapshot_id, context_id)
+        fields = [("id", "symbols_id")]
+        if "!" in selector:
+            fields.append(("qualified_name", "symbols_qualified"))
+        fields.append(("name", "symbols_name"))
+        for column, index in fields:
+            rows = self.db.execute(
+                f"SELECT payload FROM symbols INDEXED BY {index} WHERE {scope} AND {column}=?",
+                (*params, selector),
+            )
+            symbols = tuple(Symbol.from_dict(json.loads(payload)) for (payload,) in rows)
+            if symbols:
+                return tuple(sorted(symbols, key=lambda s: (s.qualified_name, s.context_id, s.id)))
+        return ()
+
+    def search(self, text: str, context_id: str | None, limit: int, offset: int) -> tuple[Symbol, ...]:
+        # Treat user input as text, including punctuation meaningful to FTS5.
+        words = re.findall(r"[^\W_]+", text)
+        fts = " AND ".join(f'"{word}"*' for word in words)
+        match = ""
+        params: list = [text, text, text, text, text, text, self.snapshot_id, context_id, context_id, text, text]
+        if fts:
+            match = """ OR (context_id, id) IN (SELECT context_id, symbol_id FROM symbol_fts
+                                               WHERE symbol_fts MATCH ? AND snapshot_id=?)"""
+            params.extend((fts, self.snapshot_id))
+        params.extend((limit, offset))
+        rows = self.db.execute(
+            """SELECT payload, CASE
+                    WHEN qualified_name=? THEN 0
+                    WHEN name=? THEN 1
+                    WHEN lower(qualified_name)=lower(?) THEN 2
+                    WHEN lower(name)=lower(?) THEN 3
+                    WHEN instr(lower(name), lower(?))=1 THEN 4
+                    WHEN instr(lower(qualified_name), lower(?))>0 THEN 5 ELSE 6 END AS rank
+                FROM symbols WHERE snapshot_id=?"""
+            " AND (? IS NULL OR context_id=?) AND (instr(lower(name),lower(?))>0"
+            " OR instr(lower(qualified_name),lower(?))>0" + match + ")"
+            " ORDER BY rank, qualified_name, context_id, id LIMIT ? OFFSET ?", params,
+        )
+        return tuple(Symbol.from_dict(json.loads(payload)) for payload, _ in rows)
+
+    def adjacent(self, context_id: str, symbol_id: str, direction: str) -> Iterator[Edge]:
+        column, index = ("source_id", "edges_source") if direction == "forward" else ("target_id", "edges_target")
+        # Explicitly select the adjacency index. Ordering by ordinal alone can
+        # otherwise cause SQLite to scan the entire context once per node.
+        rows = self.db.execute(
+            f"""SELECT payload FROM edges INDEXED BY {index}
+                WHERE snapshot_id=? AND context_id=? AND {column}=? ORDER BY ordinal""",
+            (self.snapshot_id, context_id, symbol_id),
+        )
+        for (payload,) in rows:
+            yield Edge.from_dict(json.loads(payload))
+
+    def symbols(self, context_id: str, ids: set[str]) -> dict[str, Symbol]:
+        rows = self.db.execute(
+            "SELECT id, payload FROM symbols WHERE snapshot_id=? AND context_id=? AND id IN ("
+            + ",".join("?" for _ in ids) + ")",
+            (self.snapshot_id, context_id, *ids),
+        )
+        return {identity: Symbol.from_dict(json.loads(payload)) for identity, payload in rows}

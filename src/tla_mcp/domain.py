@@ -566,6 +566,15 @@ class Edge:
     detail: str | None = None
     span_kind: str | None = None
 
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> Edge:
+        return cls(
+            source_id=data["source_id"], target_id=data["target_id"], kind=EdgeKind(data["kind"]),
+            provenance=Provenance(data["provenance"]),
+            span=SourceSpan.from_dict(data["span"]) if data["span"] else None,
+            detail=data["detail"], span_kind=data["span_kind"],
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class AnalysisBatch:
@@ -587,15 +596,7 @@ class AnalysisBatch:
             context_id=data["context_id"],
             snapshot_id=data["snapshot_id"],
             symbols=tuple(Symbol.from_dict(symbol) for symbol in data["symbols"]),
-            edges=tuple(Edge(
-                source_id=edge["source_id"],
-                target_id=edge["target_id"],
-                kind=EdgeKind(edge["kind"]),
-                provenance=Provenance(edge["provenance"]),
-                span=SourceSpan.from_dict(edge["span"]) if edge["span"] else None,
-                detail=edge["detail"],
-                span_kind=edge["span_kind"],
-            ) for edge in data["edges"]),
+            edges=tuple(Edge.from_dict(edge) for edge in data["edges"]),
             diagnostics=tuple(Diagnostic.from_dict(diagnostic) for diagnostic in data["diagnostics"]),
             input_digests=tuple(tuple(item) for item in data["input_digests"]),
             completeness=Completeness(data["completeness"]),
@@ -607,3 +608,29 @@ class AnalysisBatch:
 def semantic_identity(snapshot_id: str, context_id: str, kind: str, value: str) -> str:
     """Create a deterministic identity for a frontend-local declaration."""
     return sha256(f"{snapshot_id}:{context_id}:{kind}:{value}".encode()).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class TraversalItem:
+    """One graph edge reached at the given distance from the query origin."""
+
+    edge: Edge
+    source: Symbol
+    target: Symbol
+    distance: int
+
+
+@dataclass(frozen=True, slots=True)
+class QueryPage[T]:
+    """Versioned query result with independent coverage and traversal limits."""
+
+    snapshot_id: str
+    items: tuple[T, ...]
+    diagnostics: tuple[Diagnostic, ...]
+    completeness: Completeness
+    next_cursor: str | None = None
+    context_ids: tuple[str, ...] = ()
+    context_coverage: tuple[tuple[str, Completeness], ...] = ()
+    page_truncated: bool = False
+    depth_truncated: bool = False
+    schema_version: int = SCHEMA_VERSION
