@@ -1,0 +1,451 @@
+"""Run the pinned navigation workload. Invoke with python -m benchmarks.runner."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import platform
+import shutil
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from collections import Counter
+from dataclasses import asdict, dataclass, replace
+from pathlib import Path
+from statistics import median
+
+from tla_mcp.domain import ExecutionLimits
+from tla_mcp.main import WorkspaceService
+
+from .score import BenchmarkRecord, Fact, OracleEntry, score
+from .slytheros.adapter import CORPUS, digest, manifest_digest, prepare_corpus, read_json, suite_config, validate_tools
+
+TASKS = Path(__file__).with_name("tasks")
+ORACLE = CORPUS.with_name("oracle.json")
+REPO = Path(__file__).resolve().parents[1]
+SAMPLE_SECONDS = 0.05
+
+
+@dataclass(frozen=True)
+class BenchmarkCase:
+    id: str
+    service: WorkspaceService
+    context_id: str
+    operation: str
+    selector: str
+    edge_kinds: tuple[str, ...] = ()
+    source: str | None = None
+    target_kind: str | None = None
+    line: int | None = None
+    limit: int = 50
+    depth: int = 2
+
+
+def _facts(case: BenchmarkCase, items: list[dict]) -> tuple[Fact, ...]:
+    if case.operation == "definition":
+        return tuple(sorted((item["qualified_name"], item["span"]["path"], str(item["span"]["start_line"]),
+                             item["statement"] or "") for item in items if item["span"]))
+    return tuple(sorted({(item["edge"]["kind"], item["source"]["qualified_name"], item["target"]["qualified_name"],
+                          item["edge"]["span"]["path"], str(item["edge"]["span"]["start_line"]),
+                          str(item["edge"]["span"]["start_column"]), str(item["edge"]["span"]["end_line"]),
+                          str(item["edge"]["span"]["end_column"]))
+                         for item in items if item["edge"]["kind"] in case.edge_kinds
+                         and (case.source is None or item["source"]["qualified_name"] == case.source)
+                         and (case.target_kind is None or item["target"]["kind"] == case.target_kind)
+                         and item["edge"]["span"]
+                         and (case.line is None or item["edge"]["span"]["start_line"] == case.line)}))
+
+
+def run_case(case: BenchmarkCase, condition: str, run_id: str) -> BenchmarkRecord:
+    started = time.monotonic()
+    try:
+        kwargs = {"context_id": case.context_id, "limit": case.limit}
+        if case.operation in {"dependencies", "impact"}:
+            kwargs["depth"] = case.depth
+        operations = {"definition": case.service.get_definition, "dependencies": case.service.get_dependencies,
+                      "impact": case.service.analyse_impact, "references": case.service.get_references}
+        response = operations[case.operation](case.selector, **kwargs)
+        status = "ok" if response.completeness in {"complete", "partial"} and response.stale is False else "incomplete"
+        if not response.items and response.completeness != "complete":
+            status = "incomplete"
+        if response.next_cursor:
+            status = "truncated"
+        return BenchmarkRecord(case.id, condition, run_id, status, _facts(case, response.items),
+                               time.monotonic() - started, coverage=response.completeness)
+    except (TimeoutError, subprocess.TimeoutExpired) as exc:
+        return BenchmarkRecord(case.id, condition, run_id, "timeout", (), time.monotonic() - started, detail=str(exc))
+    except (ValueError, KeyError, OSError, sqlite3.Error) as exc:
+        return BenchmarkRecord(case.id, condition, run_id, "error", (), time.monotonic() - started, detail=str(exc))
+
+
+def _write(path: Path, data: object) -> None:
+    # A worker killed mid-write must leave its supervisor a readable result or no result.
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, encoding="utf-8", delete=False) as stream:
+        json.dump(data, stream, indent=2, sort_keys=True)
+        stream.write("\n")
+    try:
+        os.link(stream.name, path)
+    finally:
+        Path(stream.name).unlink()
+
+
+def _diagnostics(status) -> dict:
+    coverage = dict(status.context_coverage)
+    return {"snapshot_id": status.snapshot_id, "completeness": status.completeness, "stale": status.stale,
+            "contexts": {item["root_module"]: {"id": item["context_id"], "coverage": coverage[item["context_id"]]}
+                         for item in status.items},
+            "diagnostic_counts": Counter(d["code"] for d in status.diagnostics),
+            "errors": [d for d in status.diagnostics if d["severity"] == "error"]}
+
+
+def _incremental(service: WorkspaceService, edit: dict, original: bytes, updated: bytes, baseline) -> dict:
+    path = edit["path"]
+    source = service.config.root / path
+    if source.read_bytes() != original or original == updated:
+        raise ValueError(f"Incremental edit does not match the baseline: {path}")
+    prior, batches = service.store.read_generation(service.store.workspace_id)
+    if prior.id != baseline.snapshot_id:
+        raise ValueError("Incremental snapshot baseline differs from the published generation")
+    contexts = {item["context_id"]: item["root_module"] for item in baseline.items}
+    expected = edit["expected_consumers"]
+    indexed = sorted(contexts[batch.context_id] for batch in batches if path in dict(batch.input_digests))
+    source.write_bytes(updated)
+    try:
+        analysed = []
+        reused = []
+
+        def progress(message: str, _done: int, _total: int) -> None:
+            if message.startswith("Analysing models/"):
+                analysed.append(message.removeprefix("Analysing "))
+            elif message.startswith("Reusing "):
+                reused.append(message.removeprefix("Reusing "))
+
+        started = time.monotonic()
+        snapshot = service.index.refresh(service.config, progress=progress)
+        seconds = time.monotonic() - started
+        current = service.workspace_status()
+        historical = service.workspace_status(baseline.snapshot_id)
+        context_id = next(identifier for identifier, module in contexts.items() if module == path)
+        check = service.get_definition(edit["selector"], context_id=context_id)
+        old = service.get_definition(edit["selector"], context_id=context_id, snapshot_id=prior.id)
+        return {"source": path, "before_sha256": dict(prior.source_digests)[path],
+                "after_sha256": dict(snapshot.source_digests)[path], "seconds": seconds,
+                "expected_consumers": expected, "indexed_consumers": indexed,
+                "reanalysed": sorted(analysed), "reused": sorted(reused),
+                "before_snapshot": baseline.snapshot_id, "after_snapshot": current.snapshot_id,
+                "historical_stale": historical.stale, "current_lookup": check.items,
+                "coverage": _diagnostics(current),
+                "historical_lookup": old.items,
+                "passed": (sorted(analysed) == indexed == expected
+                           and len(analysed) + len(reused) == len(contexts)
+                           and snapshot.id != baseline.snapshot_id and historical.stale is True
+                           and check.snapshot_id == snapshot.id and len(check.items) == 1
+                           and len(old.items) == 1 and old.stale is True
+                           and edit["before"] in old.items[0]["statement"]
+                           and edit["after"] in check.items[0]["statement"]
+                           and current.completeness == baseline.completeness
+                           and not any(d["severity"] == "error" for d in current.diagnostics))}
+    finally:
+        source.write_bytes(original)
+
+
+def _worker(spec: dict) -> dict:
+    state = Path(spec["state"])
+    root = Path(spec["root"]).resolve(strict=True)
+    if state.resolve().is_relative_to(root):
+        raise ValueError("State directory must be outside the source checkout")
+    state.mkdir()
+    manifest = prepare_corpus(root, spec["revision"])
+    jar, tlaps = Path(spec["jar"]), Path(spec["tlaps"])
+    validate_tools(manifest, jar, tlaps)
+    library = state / "library"
+    library.mkdir()
+    staged_tlaps = library / "TLAPS.tla"
+    staged_tlaps.write_bytes(tlaps.read_bytes())
+    validate_tools(manifest, jar, staged_tlaps)
+    suite = next(suite for suite in manifest.suites if suite.name == spec["suite"])
+    edit = spec.get("edit")
+    if edit and (suite.name != "interaction" or edit not in read_json(TASKS / "navigation.json")["incremental_edits"]):
+        raise ValueError("Only frozen interaction edits may be applied")
+    workspace = root
+    if edit:
+        workspace = state / "workspace"
+        shutil.copytree(root / "models", workspace / "models")
+        for path, expected in manifest.inputs:
+            if path.startswith("models/") and digest(workspace / path) != expected:
+                raise ValueError(f"Copied corpus input changed: {path}")
+    config = suite_config(workspace, suite, state / "index", Path(spec["java"]), jar, library,
+                          ExecutionLimits(True, spec["module_timeout"], 1 if edit else spec["workers"],
+                                          spec["java_heap_mib"]))
+    if spec.get("probe"):
+        # A separate S04 measurement keeps the import closure but indexes only its oracle root.
+        if edit or suite.name != "composition":
+            raise ValueError("The composition probe only supports the unmodified S04 workload")
+        paths = {case["root_module"] for case in read_json(TASKS / "navigation.json")["cases"]
+                 if case["suite"] == suite.name}
+        if len(paths) != 1 or not paths <= set(suite.roots):
+            raise ValueError("Expected one inventoried S04 probe root")
+        path = paths.pop()
+        workspace = state / "workspace"
+        (workspace / path).parent.mkdir(parents=True)
+        shutil.copyfile(root / path, workspace / path)
+        if digest(workspace / path) != dict(manifest.inputs)[path]:
+            raise ValueError("Probe source changed")
+        config = replace(config, root=workspace, module_search_paths=(root / "models/composition",
+                         *(root / library_path for library_path in config.module_search_paths)))
+        suite = replace(suite, roots=(path,))
+    service = WorkspaceService(config)
+    started = time.monotonic()
+    status = service.refresh_index()
+    build = time.monotonic() - started
+    result = {"build_seconds": build, "coverage": _diagnostics(status),
+              "database_bytes": sum(p.stat().st_size for p in service.store.state_dir.glob("*.sqlite3*")),
+              "workspace_config": asdict(config), "run": spec}
+    result["coverage"]["missing_roots"] = sorted(set(suite.roots) - result["coverage"]["contexts"].keys())
+    _write(state / "build.json", _json_paths(result))
+    if edit:
+        path = edit["path"]
+        original = (workspace / path).read_bytes()
+        before, after = edit["before"].encode(), edit["after"].encode()
+        if original.count(before) != 1:
+            raise ValueError(f"Incremental edit anchor must occur once: {path}")
+        result["incremental"] = _incremental(service, edit, original, original.replace(before, after), status)
+    if spec["warm_queries"]:
+        definitions = read_json(TASKS / "navigation.json")
+        oracle = read_json(ORACLE)
+        contexts = {item["root_module"]: item["context_id"] for item in status.items}
+        cases = []
+        for definition in definitions["cases"]:
+            if definition["suite"] != suite.name:
+                continue
+            fields = {key: value for key, value in definition.items() if key not in {"suite", "root_module"}}
+            cases.append(BenchmarkCase(service=service, context_id=contexts[definition["root_module"]], **fields))
+        if not cases:
+            raise ValueError(f"No navigation cases for {suite.name}")
+        for case in cases:
+            run_case(case, "system", "warmup")
+        records = [run_case(cases[index % len(cases)], "system", f'{spec["run_id"]}-{index}')
+                   for index in range(spec["warm_queries"])]
+        scores = {}
+        for record in records:
+            scores.setdefault(record.case_id, []).append(asdict(score(record, _oracle_entry(
+                oracle[record.case_id]))))
+        samples = sorted(record.elapsed_seconds for record in records)
+        result.update(records=[asdict(record) for record in records],
+                      scores=scores,
+                      query_p95_seconds=samples[math.ceil(0.95 * len(samples)) - 1])
+    prepare_corpus(root, spec["revision"])
+    validate_tools(manifest, jar, staged_tlaps)
+    return _json_paths(result)
+
+
+def _oracle_entry(data: dict) -> OracleEntry:
+    return OracleEntry(tuple(map(tuple, data["required"])), tuple(map(tuple, data.get("forbidden", ()))),
+                       data.get("exact", True))
+
+
+def _json_paths(data):
+    return json.loads(json.dumps(data, default=str))
+
+
+def _group_rss(group: int) -> int:
+    total = 0
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdecimal():
+            continue
+        try:
+            stats = (proc / "stat").read_text().rsplit(")", 1)[1].split()
+            if int(stats[2]) == group:
+                total += max(0, int(stats[21])) * os.sysconf("SC_PAGE_SIZE")
+        except (OSError, ValueError, IndexError):
+            continue
+    return total
+
+
+def _measure(spec: dict, output: Path, timeout: int) -> dict:
+    run = spec["run_id"]
+    request, response = output / f"{run}.request.json", output / f"{run}.response.json"
+    _write(request, spec)
+    started = time.monotonic()
+    peak = 0
+    phase_peaks = {"build_and_setup": 0, "after_build": 0}
+    state = Path(spec["state"])
+    status = "ok"
+    with (output / f"{run}.log").open("x", encoding="utf-8") as log:
+        process = subprocess.Popen([sys.executable, "-m", "benchmarks.runner", "_worker",
+                                    str(request), str(response)], stdout=log, stderr=subprocess.STDOUT,
+                                   start_new_session=True)
+        try:
+            while process.poll() is None:
+                rss = _group_rss(process.pid)
+                peak = max(peak, rss)
+                phase = "after_build" if (state / "build.json").exists() else "build_and_setup"
+                phase_peaks[phase] = max(phase_peaks[phase], rss)
+                if time.monotonic() - started >= timeout:
+                    status = "timeout"
+                    break
+                time.sleep(SAMPLE_SECONDS)
+        finally:
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+    if status == "ok" and (process.returncode or not response.is_file()):
+        status = "error"
+    record = {"schema_version": 1, "status": status, "exit_code": process.returncode, "run": spec,
+              "process_seconds": time.monotonic() - started, "peak_process_tree_rss_bytes": peak,
+              "phase_peak_rss_bytes": phase_peaks, "result": read_json(response) if response.is_file() else None,
+              "completed_build": read_json(state / "build.json") if (state / "build.json").is_file() else None}
+    _write(output / f"{run}.json", record)
+    if state.is_dir() and state.parent == output and state.name == f"{run}.state":
+        shutil.rmtree(state)
+    return record
+
+
+def _validate_workload(suites: list[str]) -> None:
+    cases = read_json(TASKS / "navigation.json")["cases"]
+    oracle = read_json(ORACLE)
+    ids = [case["id"] for case in cases]
+    if len(set(ids)) != len(ids) or set(ids) - oracle.keys():
+        raise ValueError("Navigation case IDs must be unique and have frozen oracle entries")
+    for suite in suites:
+        count = sum(case["suite"] == suite for case in cases)
+        if not 1 <= count <= 100:
+            raise ValueError(f"Expected between 1 and 100 navigation cases for {suite}")
+
+
+def _passed(result: dict) -> bool:
+    coverage = result["coverage"]
+    return (coverage["stale"] is False and not coverage["errors"] and not coverage["missing_roots"]
+            and all(context["coverage"] != "unavailable" for context in coverage["contexts"].values())
+            and all(item["status"] == "ok" for item in result["records"])
+            and all(sample["passed"] for samples in result["scores"].values() for sample in samples))
+
+
+def _summarize_run(record: dict, passed: bool) -> dict:
+    result = record["result"]
+    coverage = result["coverage"]
+    counts = Counter(context["coverage"] for context in coverage["contexts"].values())
+    # Repeated timings do not add independent facts to the graph oracle.
+    scores = [samples[0] for samples in result["scores"].values()]
+    tp = sum(item["true_positives"] for item in scores)
+    fp = sum(item["false_positives"] for item in scores)
+    fn = sum(item["false_negatives"] for item in scores)
+    return {
+        "run_id": record["run"]["run_id"], "status": record["status"], "passed": passed,
+        "peak_rss_bytes": record["peak_process_tree_rss_bytes"], "database_bytes": result["database_bytes"],
+        "context_counts": counts, "diagnostic_counts": coverage["diagnostic_counts"],
+        "oracle": {"true_positives": tp, "false_positives": fp, "false_negatives": fn,
+                   "precision": tp / (tp + fp) if tp + fp else None, "recall": tp / (tp + fn) if tp + fn else None},
+    }
+
+
+def _main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--java", type=Path, required=True)
+    parser.add_argument("--jar", type=Path, required=True)
+    parser.add_argument("--tlaps", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--suites", nargs="+", default=read_json(CORPUS)["suites"][:6])
+    parser.add_argument("--runs", type=int, default=3)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--incremental-only", action="store_true", help="Run just the two disposable interaction edits")
+    modes.add_argument("--composition-probe", action="store_true", help="Measure the single S04 root separately")
+    parser.add_argument("--workers", type=int, default=2)
+    parser.add_argument("--java-heap-mib", type=int, default=1024)
+    parser.add_argument("--module-timeout", type=int, default=120)
+    parser.add_argument("--run-timeout", type=int, default=1200)
+    args = parser.parse_args()
+    revision = read_json(CORPUS)["revision"]
+    root, java, jar, tlaps = (path.resolve(strict=True) for path in (args.root, args.java, args.jar, args.tlaps))
+    output = args.output.resolve()
+    if output.is_relative_to(root):
+        parser.error("Use an output directory outside the corpus checkout")
+    if min(args.runs, args.workers, args.java_heap_mib, args.module_timeout, args.run_timeout) < 1:
+        parser.error("Run counts, limits and worker counts must be positive")
+    manifest = prepare_corpus(root, revision)
+    validate_tools(manifest, jar, tlaps)
+    if len(set(args.suites)) != len(args.suites) or not set(args.suites) <= {s.name for s in manifest.suites}:
+        parser.error("Choose distinct supported suites")
+    if args.incremental_only:
+        args.suites = ["interaction"]
+    if args.composition_probe:
+        args.suites = ["composition"]
+    _validate_workload(args.suites)
+    output.mkdir()
+    replay = {"schema_version": 1, "corpus": asdict(manifest), "corpus_sha256": manifest_digest(manifest.inputs),
+              "root": str(root), "java": str(java), "java_sha256": digest(java),
+              "java_version": subprocess.run([java, "-version"], capture_output=True, text=True, timeout=15,
+                                             check=True).stderr.strip(), "python": sys.version,
+              "platform": platform.platform(), "processor": platform.processor(),
+              "affinity": sorted(os.sched_getaffinity(0)), "memory": Path("/proc/meminfo").read_text().splitlines()[0],
+              "workloads": {p.name: digest(p) for p in (TASKS / "navigation.json", ORACLE)},
+              "run_timeout": args.run_timeout, "runs": args.runs, "suites": args.suites,
+              "incremental_only": args.incremental_only, "composition_probe": args.composition_probe,
+              "instrument": {"clock": "time.monotonic", "rss": "Linux process group /proc stat",
+                             "sample_seconds": SAMPLE_SECONDS, "p95": "nearest rank"},
+              "benchmark_code": {p.relative_to(REPO).as_posix(): digest(p) for p in
+                                 (*REPO.joinpath("src/tla_mcp").rglob("*.py"),
+                                  *REPO.joinpath("benchmarks").rglob("*.py"), REPO / "uv.lock")}}
+    _write(output / "manifest.json", replay)
+    summaries = {}
+    failed = False
+    run_settings = {
+        "revision": revision, "root": str(root), "java": str(java), "jar": str(jar), "tlaps": str(tlaps),
+        "workers": args.workers, "java_heap_mib": args.java_heap_mib, "module_timeout": args.module_timeout,
+        "run_timeout": args.run_timeout,
+    }
+    suite_workloads = () if args.incremental_only else args.suites
+    for suite in suite_workloads:
+        builds = []
+        warm_p95 = []
+        reports = []
+        for index in range(1, args.runs + 1):
+            run_id = f"{suite}-probe-{index}" if args.composition_probe else f"{suite}-{index}"
+            spec = {**run_settings, "suite": suite, "run_id": run_id, "state": str(output / f"{run_id}.state"),
+                    "warm_queries": 100, "probe": args.composition_probe}
+            record = _measure(spec, output, args.run_timeout)
+            print(f"{run_id}: {record['status']} in {record['process_seconds']:.2f}s", flush=True)
+            result = record["result"]
+            if result:
+                builds.append(result["build_seconds"])
+                if "query_p95_seconds" in result:
+                    warm_p95.append(result["query_p95_seconds"])
+                passed = _passed(result)
+                failed |= not passed
+                reports.append(_summarize_run(record, passed))
+            else:
+                failed = True
+                reports.append({"run_id": run_id, "status": record["status"], "passed": False})
+        key = "composition-probe" if args.composition_probe else suite
+        summaries[key] = {"build_seconds": builds, "median_build_seconds": median(builds) if builds else None,
+                            "build_range_seconds": [min(builds), max(builds)] if builds else None,
+                            "warm_session_p95_seconds": warm_p95, "runs": reports}
+    if "interaction" in args.suites:
+        for edit in read_json(TASKS / "navigation.json")["incremental_edits"]:
+            run_id = edit["id"]
+            spec = {**run_settings, "suite": "interaction", "run_id": run_id,
+                    "state": str(output / f"{run_id}.state"), "workers": 1, "warm_queries": 0, "edit": edit}
+            record = _measure(spec, output, args.run_timeout)
+            result = record["result"]
+            print(f"{run_id}: {record['status']} in {record['process_seconds']:.2f}s", flush=True)
+            if result:
+                incremental = result["incremental"]
+                summaries[run_id] = {"seconds": incremental["seconds"], "passed": incremental["passed"],
+                                     "reanalysed": len(incremental["reanalysed"]), "reused": len(incremental["reused"]),
+                                     "peak_rss_bytes": record["phase_peak_rss_bytes"]["after_build"]}
+            failed |= not result or not result["incremental"]["passed"]
+    _write(output / "summary.json", summaries)
+    return int(failed)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "_worker":
+        _write(Path(sys.argv[3]), _worker(read_json(Path(sys.argv[2]))))
+    else:
+        raise SystemExit(_main())

@@ -1,0 +1,305 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "id": "S01",
+      "suite": "interaction",
+      "root_module": "models/interaction/ReceiveSafety.tla",
+      "operation": "definition",
+      "selector": "ReceiveChronologyProof!PreserveChronology"
+    },
+    {
+      "id": "S02-cites",
+      "suite": "interaction",
+      "root_module": "models/interaction/ReceiveSafety.tla",
+      "operation": "dependencies",
+      "selector": "ReceiveChronologyProof!PreserveChronology",
+      "edge_kinds": [
+        "cites"
+      ],
+      "source": "ReceiveChronologyProof!PreserveChronology",
+      "depth": 1,
+      "limit": 200,
+      "target_kind": "theorem"
+    },
+    {
+      "id": "S02-def",
+      "suite": "interaction",
+      "root_module": "models/interaction/ReceiveSafety.tla",
+      "operation": "dependencies",
+      "selector": "ReceiveChronologyProof!PreserveChronology",
+      "edge_kinds": [
+        "expands"
+      ],
+      "source": "ReceiveChronologyProof!PreserveChronology",
+      "depth": 1,
+      "limit": 200
+    },
+    {
+      "id": "S03",
+      "suite": "interaction",
+      "root_module": "models/interaction/ReceiveSafety.tla",
+      "operation": "impact",
+      "selector": "ReceiveChronologyProof!PreserveChronology",
+      "edge_kinds": [
+        "cites"
+      ],
+      "depth": 2,
+      "limit": 200
+    },
+    {
+      "id": "S04-a",
+      "suite": "composition",
+      "root_module": "models/composition/CompositionFaultRetirement.tla",
+      "operation": "dependencies",
+      "selector": "CompositionFaultRetirement!CompositionFaultRetireContext",
+      "edge_kinds": [
+        "references"
+      ],
+      "source": "CompositionFaultRetirement!CompositionFaultRetireContext",
+      "depth": 1,
+      "limit": 200,
+      "line": 41,
+      "target_kind": "operator"
+    },
+    {
+      "id": "S04-b",
+      "suite": "composition",
+      "root_module": "models/composition/CompositionFaultRetirement.tla",
+      "operation": "dependencies",
+      "selector": "CompositionFaultRetirement!CompositionFaultRetireSynchronization",
+      "edge_kinds": [
+        "references"
+      ],
+      "source": "CompositionFaultRetirement!CompositionFaultRetireSynchronization",
+      "depth": 1,
+      "limit": 200,
+      "line": 46,
+      "target_kind": "operator"
+    },
+    {
+      "id": "S04-c",
+      "suite": "composition",
+      "root_module": "models/composition/CompositionFaultRetirement.tla",
+      "operation": "dependencies",
+      "selector": "CompositionFaultRetirement!CompositionFaultRetireReceive",
+      "edge_kinds": [
+        "references"
+      ],
+      "source": "CompositionFaultRetirement!CompositionFaultRetireReceive",
+      "depth": 1,
+      "limit": 200,
+      "line": 52,
+      "target_kind": "operator"
+    },
+    {
+      "id": "S04-negative",
+      "suite": "composition",
+      "root_module": "models/composition/CompositionFaultRetirement.tla",
+      "operation": "dependencies",
+      "selector": "CompositionFaultRetirement!CompositionFaultRetireReceive",
+      "edge_kinds": [
+        "references"
+      ],
+      "source": "CompositionFaultRetirement!CompositionFaultRetireReceive",
+      "depth": 1,
+      "limit": 200,
+      "line": 52,
+      "target_kind": "operator"
+    },
+    {
+      "id": "communication-ChannelStore",
+      "suite": "communication",
+      "root_module": "models/communication/ChannelStore.tla",
+      "operation": "definition",
+      "selector": "ChannelStore"
+    },
+    {
+      "id": "communication-ChannelStoreAcquireTypes",
+      "suite": "communication",
+      "root_module": "models/communication/ChannelStoreAcquireTypes.tla",
+      "operation": "definition",
+      "selector": "ChannelStoreAcquireTypes"
+    },
+    {
+      "id": "communication-ChannelStoreInitProof",
+      "suite": "communication",
+      "root_module": "models/communication/ChannelStoreInitProof.tla",
+      "operation": "definition",
+      "selector": "ChannelStoreInitProof"
+    },
+    {
+      "id": "communication-ChannelStoreOrderProof",
+      "suite": "communication",
+      "root_module": "models/communication/ChannelStoreOrderProof.tla",
+      "operation": "definition",
+      "selector": "ChannelStoreOrderProof"
+    },
+    {
+      "id": "lifecycle-CheckpointChronologyProof",
+      "suite": "lifecycle",
+      "root_module": "models/lifecycle/CheckpointChronologyProof.tla",
+      "operation": "definition",
+      "selector": "CheckpointChronologyProof"
+    },
+    {
+      "id": "lifecycle-CheckpointEpisodeAuthorizationProof",
+      "suite": "lifecycle",
+      "root_module": "models/lifecycle/CheckpointEpisodeAuthorizationProof.tla",
+      "operation": "definition",
+      "selector": "CheckpointEpisodeAuthorizationProof"
+    },
+    {
+      "id": "lifecycle-CheckpointExitEndpointProof",
+      "suite": "lifecycle",
+      "root_module": "models/lifecycle/CheckpointExitEndpointProof.tla",
+      "operation": "definition",
+      "selector": "CheckpointExitEndpointProof"
+    },
+    {
+      "id": "lifecycle-CheckpointExitEndpointScenario",
+      "suite": "lifecycle",
+      "root_module": "models/lifecycle/CheckpointExitEndpointScenario.tla",
+      "operation": "definition",
+      "selector": "CheckpointExitEndpointScenario"
+    },
+    {
+      "id": "synchronization-Admission",
+      "suite": "synchronization",
+      "root_module": "models/synchronization/Admission.tla",
+      "operation": "definition",
+      "selector": "Admission"
+    },
+    {
+      "id": "synchronization-AdmissionCapacity",
+      "suite": "synchronization",
+      "root_module": "models/synchronization/AdmissionCapacity.tla",
+      "operation": "definition",
+      "selector": "AdmissionCapacity"
+    },
+    {
+      "id": "synchronization-AdmissionCapacityProof",
+      "suite": "synchronization",
+      "root_module": "models/synchronization/AdmissionCapacityProof.tla",
+      "operation": "definition",
+      "selector": "AdmissionCapacityProof"
+    },
+    {
+      "id": "synchronization-AdmissionCapacityScenario",
+      "suite": "synchronization",
+      "root_module": "models/synchronization/AdmissionCapacityScenario.tla",
+      "operation": "definition",
+      "selector": "AdmissionCapacityScenario"
+    },
+    {
+      "id": "faults-FaultContainment",
+      "suite": "faults",
+      "root_module": "models/faults/FaultContainment.tla",
+      "operation": "definition",
+      "selector": "FaultContainment"
+    },
+    {
+      "id": "faults-FaultContainmentFinite",
+      "suite": "faults",
+      "root_module": "models/faults/FaultContainmentFinite.tla",
+      "operation": "definition",
+      "selector": "FaultContainmentFinite"
+    },
+    {
+      "id": "faults-FaultContainmentProof",
+      "suite": "faults",
+      "root_module": "models/faults/FaultContainmentProof.tla",
+      "operation": "definition",
+      "selector": "FaultContainmentProof"
+    },
+    {
+      "id": "faults-FaultContainmentScenarios",
+      "suite": "faults",
+      "root_module": "models/faults/FaultContainmentScenarios.tla",
+      "operation": "definition",
+      "selector": "FaultContainmentScenarios"
+    },
+    {
+      "id": "tooling-AuditArithmetic",
+      "suite": "tooling",
+      "root_module": "models/tooling/AuditArithmetic.tla",
+      "operation": "definition",
+      "selector": "AuditArithmetic"
+    },
+    {
+      "id": "tooling-AuditInduction",
+      "suite": "tooling",
+      "root_module": "models/tooling/AuditInduction.tla",
+      "operation": "definition",
+      "selector": "AuditInduction"
+    },
+    {
+      "id": "tooling-BlastFalse",
+      "suite": "tooling",
+      "root_module": "models/tooling/BlastFalse.tla",
+      "operation": "definition",
+      "selector": "BlastFalse"
+    },
+    {
+      "id": "tooling-BlastPositive",
+      "suite": "tooling",
+      "root_module": "models/tooling/BlastPositive.tla",
+      "operation": "definition",
+      "selector": "BlastPositive"
+    }
+  ],
+  "incremental_edits": [
+    {
+      "id": "S05-leaf",
+      "path": "models/interaction/ArbitrationProbe.tla",
+      "before": "Eligible ==",
+      "after": "Eligible  ==",
+      "selector": "ArbitrationProbe!Eligible",
+      "expected_consumers": [
+        "models/interaction/ArbitrationProbe.tla"
+      ]
+    },
+    {
+      "id": "S05-import",
+      "path": "models/interaction/Receive.tla",
+      "before": "Next ==",
+      "after": "Next  ==",
+      "selector": "Receive!Next",
+      "expected_consumers": [
+        "models/interaction/Receive.tla",
+        "models/interaction/ReceiveActionFacts.tla",
+        "models/interaction/ReceiveAuthorizationSafetyProof.tla",
+        "models/interaction/ReceiveChronologyAdvanceProof.tla",
+        "models/interaction/ReceiveChronologyCaptureProof.tla",
+        "models/interaction/ReceiveChronologyFacts.tla",
+        "models/interaction/ReceiveChronologyFrameProof.tla",
+        "models/interaction/ReceiveChronologyOfferProof.tla",
+        "models/interaction/ReceiveChronologyProducerProof.tla",
+        "models/interaction/ReceiveChronologyProof.tla",
+        "models/interaction/ReceiveControlFacts.tla",
+        "models/interaction/ReceiveCopySafetyProof.tla",
+        "models/interaction/ReceiveCountProof.tla",
+        "models/interaction/ReceiveDataFacts.tla",
+        "models/interaction/ReceiveDomainProof.tla",
+        "models/interaction/ReceiveFinite.tla",
+        "models/interaction/ReceiveFrames.tla",
+        "models/interaction/ReceiveGateDataProof.tla",
+        "models/interaction/ReceiveGateLifetimeProof.tla",
+        "models/interaction/ReceiveGateProof.tla",
+        "models/interaction/ReceiveGateStateProof.tla",
+        "models/interaction/ReceiveInvariant.tla",
+        "models/interaction/ReceiveProgress.tla",
+        "models/interaction/ReceiveProgressFacts.tla",
+        "models/interaction/ReceiveProtocolProof.tla",
+        "models/interaction/ReceiveRetirementProof.tla",
+        "models/interaction/ReceiveSafety.tla",
+        "models/interaction/ReceiveSelectionSafetyProof.tla",
+        "models/interaction/ReceiveStageDataProof.tla",
+        "models/interaction/ReceiveStageFacts.tla",
+        "models/interaction/ReceiveStageOfferProof.tla",
+        "models/interaction/ReceiveStageProof.tla",
+        "models/interaction/ReceiveStageReturnProof.tla"
+      ]
+    }
+  ]
+}

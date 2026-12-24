@@ -1,0 +1,91 @@
+{
+  "schema_version": 1,
+  "revision": "bcc5761c9ecbc2d6e77331b2d371c8dbe5b09465",
+  "order_seed": 731,
+  "conditions": {
+    "A": "Repository navigation and approved formal commands",
+    "B": "Same tools plus tla-mcp"
+  },
+  "answer_format": "Return only a JSON array of facts. Use strings for every field. Use repo-relative paths and 1-based line numbers. Use the row formats and exact labels given for the task.",
+  "tasks": [
+    {
+      "id": "P01",
+      "topic": "symbol location",
+      "prompt": "Locate the declaration of PreserveChronology. Give its qualified name, path and line.",
+      "order": [
+        "A",
+        "B"
+      ],
+      "rows": [
+        "[\"declaration\", qualified name, path, line]"
+      ]
+    },
+    {
+      "id": "P02",
+      "topic": "lemma discovery",
+      "prompt": "Identify the lemma stating that an Advance(t) step under Contract and Inv preserves Chronology. Give its qualified name, path and line.",
+      "order": [
+        "A",
+        "B"
+      ],
+      "rows": [
+        "[\"lemma\", qualified name, path, line]"
+      ]
+    },
+    {
+      "id": "P03",
+      "topic": "direct dependencies",
+      "prompt": "List all direct theorem citations and DEF expansions in PreserveChronology. For each, report its qualified target, relation, occurrence path and line.",
+      "order": [
+        "B",
+        "A"
+      ],
+      "rows": [
+        "[\"cites\", qualified target, occurrence path, line]",
+        "[\"expands\", qualified target, occurrence path, line]"
+      ]
+    },
+    {
+      "id": "P04",
+      "topic": "reverse impact",
+      "prompt": "Trace the two explicit citation links from PreserveChronology to ReceiveSafety!Safety. Give both qualified endpoints, path and line for each citation.",
+      "order": [
+        "B",
+        "A"
+      ],
+      "rows": [
+        "[\"cites\", qualified source, qualified target, occurrence path, line]"
+      ]
+    },
+    {
+      "id": "P05",
+      "topic": "proof context",
+      "prompt": "In ReceiveSafety!Safety, identify the two cited theorems and expanded definition. Give the qualified names, relations and citation and expansion locations. State whether actual TLAPM obligation hypotheses are available from the source alone.",
+      "order": [
+        "B",
+        "A"
+      ],
+      "rows": [
+        "[\"cites\", qualified target, occurrence path, line]",
+        "[\"expands\", qualified target, occurrence path, line]",
+        "[\"obligation_hypotheses\", \"available\" or \"unavailable\"]"
+      ]
+    },
+    {
+      "id": "P06",
+      "topic": "verification-result diagnosis",
+      "prompt": "A tooling/model-false run reports a TLC invariant violation. Identify the property, its declaration, the config selecting it, and the initial value and first successor that demonstrate the violation. Classify the result. Use the tla-mcp verification outcome vocabulary from PLAN.md.",
+      "order": [
+        "A",
+        "B"
+      ],
+      "rows": [
+        "[\"invariant\", qualified name, declaration path, line]",
+        "[\"configuration\", config path, line]",
+        "[\"initial_value\", value]",
+        "[\"successor_value\", value]",
+        "[\"outcome\", classification]"
+      ]
+    }
+  ]
+}

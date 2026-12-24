@@ -1,0 +1,602 @@
+{
+  "S01": {
+    "required": [
+      [
+        "ReceiveChronologyProof!PreserveChronology",
+        "models/interaction/ReceiveChronologyProof.tla",
+        "7",
+        "THEOREM PreserveChronology == Contract /\\ Inv /\\ [Next]_vars => Chronology'\nBY ONLY AdvanceChronology, PublishChronology, MakeAvailableChronology, CaptureChronology,\n   ReconcileChronology, OfferChronology, CancelChronology, ReuseChronology, NotifyChronology,\n   StutterChronology, TRUE DEF Next, SupplyEpisode"
+      ]
+    ],
+    "exact": true
+  },
+  "S02-cites": {
+    "required": [
+      [
+        "cites",
+        "ReceiveChronologyProof!PreserveChronology",
+        "ReceiveChronologyAdvanceProof!AdvanceChronology",
+        "models/interaction/ReceiveChronologyProof.tla",
+        "8",
+        "9",
+        "8",
+        "26"
+      ],
+      [
+        "cites",
+        "ReceiveChronologyProof!PreserveChronology",
+        "ReceiveChronologyProducerProof!PublishChronology",
+        "models/interaction/ReceiveChronologyProof.tla",
+        "8",
+        "28",
+        "8",
+        "45"
+      ],
+      [
+        "cites",
+        "ReceiveChronologyProof!PreserveChronology",
+        "ReceiveChronologyProducerProof!MakeAvailableChronology",
+        "models/interaction/ReceiveChronologyProof.tla",
+        "8",
+        "47",
+        "8",
+        "70"
+      ],
+      [
+        "cites",
+        "ReceiveChronologyProof!PreserveChronology",
+        "ReceiveChronologyCaptureProof!CaptureChronology",
+        "models/interaction/ReceiveChronologyProof.tla",
+        "8",
+        "72",
+        "8",
+        "89"
+      ],
+      [
+        "cites",
+        "ReceiveChronologyProof!PreserveChronology",
+        "ReceiveChronologyCaptureProof!ReconcileChronology",
+        "models/interaction/ReceiveChronologyProof.tla",
+        "9",
+        "4",
+        "9",
+        "23"
+      ],
+      [
+        "cites",
+        "ReceiveChronologyProof!PreserveChronology",
+        "ReceiveChronologyOfferProof!OfferChronology",
+        "models/interaction/ReceiveChronologyProof.tla",
+        "9",
+        "25",
+        "9",
+        "40"
+      ],
+      [
+        "cites",
+        "ReceiveChronologyProof!PreserveChronology",
+        "ReceiveChronologyFrameProof!CancelChronology",
+        "models/interaction/ReceiveChronologyProof.tla",
+        "9",
+        "42",
+        "9",
+        "58"
+      ],
+      [
+        "cites",
+        "ReceiveChronologyProof!PreserveChronology",
+        "ReceiveChronologyFrameProof!ReuseChronology",
+        "models/interaction/ReceiveChronologyProof.tla",
+        "9",
+        "60",
+        "9",
+        "75"
+      ],
+      [
+        "cites",
+        "ReceiveChronologyProof!PreserveChronology",
+        "ReceiveChronologyFrameProof!NotifyChronology",
+        "models/interaction/ReceiveChronologyProof.tla",
+        "9",
+        "77",
+        "9",
+        "93"
+      ],
+      [
+        "cites",
+        "ReceiveChronologyProof!PreserveChronology",
+        "ReceiveChronologyProof!StutterChronology",
+        "models/interaction/ReceiveChronologyProof.tla",
+        "10",
+        "4",
+        "10",
+        "21"
+      ]
+    ],
+    "exact": true
+  },
+  "S02-def": {
+    "required": [
+      [
+        "expands",
+        "ReceiveChronologyProof!PreserveChronology",
+        "Receive!Next",
+        "models/interaction/ReceiveChronologyProof.tla",
+        "10",
+        "32",
+        "10",
+        "36"
+      ],
+      [
+        "expands",
+        "ReceiveChronologyProof!PreserveChronology",
+        "Receive!SupplyEpisode",
+        "models/interaction/ReceiveChronologyProof.tla",
+        "10",
+        "38",
+        "10",
+        "51"
+      ]
+    ],
+    "exact": true
+  },
+  "S03": {
+    "required": [
+      [
+        "cites",
+        "ReceiveSafety!InvariantPreservation",
+        "ReceiveChronologyProof!PreserveChronology",
+        "models/interaction/ReceiveSafety.tla",
+        "9",
+        "63",
+        "9",
+        "81"
+      ],
+      [
+        "cites",
+        "ReceiveSafety!Safety",
+        "ReceiveSafety!InvariantPreservation",
+        "models/interaction/ReceiveSafety.tla",
+        "13",
+        "22",
+        "13",
+        "43"
+      ]
+    ],
+    "exact": true
+  },
+  "S04-a": {
+    "required": [
+      [
+        "references",
+        "CompositionFaultRetirement!CompositionFaultRetireContext",
+        "LifecycleComposition!LifecycleTaskFault",
+        "models/composition/CompositionFaultRetirement.tla",
+        "41",
+        "8",
+        "41",
+        "26"
+      ]
+    ],
+    "exact": true
+  },
+  "S04-b": {
+    "required": [
+      [
+        "references",
+        "CompositionFaultRetirement!CompositionFaultRetireSynchronization",
+        "Synchronization!SyncFaultMutex",
+        "models/composition/CompositionFaultRetirement.tla",
+        "46",
+        "8",
+        "46",
+        "22"
+      ]
+    ],
+    "exact": true
+  },
+  "S04-c": {
+    "required": [
+      [
+        "references",
+        "CompositionFaultRetirement!CompositionFaultRetireReceive",
+        "Communication!CommRetire",
+        "models/composition/CompositionFaultRetirement.tla",
+        "52",
+        "8",
+        "52",
+        "18"
+      ]
+    ],
+    "exact": true
+  },
+  "S04-negative": {
+    "required": [],
+    "forbidden": [
+      [
+        "references",
+        "CompositionFaultRetirement!CompositionFaultRetireReceive",
+        "CompositionFaultRetirement!CommRetire",
+        "models/composition/CompositionFaultRetirement.tla",
+        "52",
+        "8",
+        "52",
+        "18"
+      ]
+    ],
+    "exact": false
+  },
+  "communication-ChannelStore": {
+    "required": [
+      [
+        "ChannelStore",
+        "models/communication/ChannelStore.tla",
+        "1",
+        "ChannelStore"
+      ]
+    ]
+  },
+  "communication-ChannelStoreAcquireTypes": {
+    "required": [
+      [
+        "ChannelStoreAcquireTypes",
+        "models/communication/ChannelStoreAcquireTypes.tla",
+        "1",
+        "ChannelStoreAcquireTypes"
+      ]
+    ]
+  },
+  "communication-ChannelStoreInitProof": {
+    "required": [
+      [
+        "ChannelStoreInitProof",
+        "models/communication/ChannelStoreInitProof.tla",
+        "1",
+        "ChannelStoreInitProof"
+      ]
+    ]
+  },
+  "communication-ChannelStoreOrderProof": {
+    "required": [
+      [
+        "ChannelStoreOrderProof",
+        "models/communication/ChannelStoreOrderProof.tla",
+        "1",
+        "ChannelStoreOrderProof"
+      ]
+    ]
+  },
+  "lifecycle-CheckpointChronologyProof": {
+    "required": [
+      [
+        "CheckpointChronologyProof",
+        "models/lifecycle/CheckpointChronologyProof.tla",
+        "1",
+        "CheckpointChronologyProof"
+      ]
+    ]
+  },
+  "lifecycle-CheckpointEpisodeAuthorizationProof": {
+    "required": [
+      [
+        "CheckpointEpisodeAuthorizationProof",
+        "models/lifecycle/CheckpointEpisodeAuthorizationProof.tla",
+        "1",
+        "CheckpointEpisodeAuthorizationProof"
+      ]
+    ]
+  },
+  "lifecycle-CheckpointExitEndpointProof": {
+    "required": [
+      [
+        "CheckpointExitEndpointProof",
+        "models/lifecycle/CheckpointExitEndpointProof.tla",
+        "1",
+        "CheckpointExitEndpointProof"
+      ]
+    ]
+  },
+  "lifecycle-CheckpointExitEndpointScenario": {
+    "required": [
+      [
+        "CheckpointExitEndpointScenario",
+        "models/lifecycle/CheckpointExitEndpointScenario.tla",
+        "1",
+        "CheckpointExitEndpointScenario"
+      ]
+    ]
+  },
+  "synchronization-Admission": {
+    "required": [
+      [
+        "Admission",
+        "models/synchronization/Admission.tla",
+        "1",
+        "Admission"
+      ]
+    ]
+  },
+  "synchronization-AdmissionCapacity": {
+    "required": [
+      [
+        "AdmissionCapacity",
+        "models/synchronization/AdmissionCapacity.tla",
+        "1",
+        "AdmissionCapacity"
+      ]
+    ]
+  },
+  "synchronization-AdmissionCapacityProof": {
+    "required": [
+      [
+        "AdmissionCapacityProof",
+        "models/synchronization/AdmissionCapacityProof.tla",
+        "1",
+        "AdmissionCapacityProof"
+      ]
+    ]
+  },
+  "synchronization-AdmissionCapacityScenario": {
+    "required": [
+      [
+        "AdmissionCapacityScenario",
+        "models/synchronization/AdmissionCapacityScenario.tla",
+        "1",
+        "AdmissionCapacityScenario"
+      ]
+    ]
+  },
+  "faults-FaultContainment": {
+    "required": [
+      [
+        "FaultContainment",
+        "models/faults/FaultContainment.tla",
+        "1",
+        "FaultContainment"
+      ]
+    ]
+  },
+  "faults-FaultContainmentFinite": {
+    "required": [
+      [
+        "FaultContainmentFinite",
+        "models/faults/FaultContainmentFinite.tla",
+        "1",
+        "FaultContainmentFinite"
+      ]
+    ]
+  },
+  "faults-FaultContainmentProof": {
+    "required": [
+      [
+        "FaultContainmentProof",
+        "models/faults/FaultContainmentProof.tla",
+        "1",
+        "FaultContainmentProof"
+      ]
+    ]
+  },
+  "faults-FaultContainmentScenarios": {
+    "required": [
+      [
+        "FaultContainmentScenarios",
+        "models/faults/FaultContainmentScenarios.tla",
+        "1",
+        "FaultContainmentScenarios"
+      ]
+    ]
+  },
+  "tooling-AuditArithmetic": {
+    "required": [
+      [
+        "AuditArithmetic",
+        "models/tooling/AuditArithmetic.tla",
+        "1",
+        "AuditArithmetic"
+      ]
+    ]
+  },
+  "tooling-AuditInduction": {
+    "required": [
+      [
+        "AuditInduction",
+        "models/tooling/AuditInduction.tla",
+        "1",
+        "AuditInduction"
+      ]
+    ]
+  },
+  "tooling-BlastFalse": {
+    "required": [
+      [
+        "BlastFalse",
+        "models/tooling/BlastFalse.tla",
+        "1",
+        "BlastFalse"
+      ]
+    ]
+  },
+  "tooling-BlastPositive": {
+    "required": [
+      [
+        "BlastPositive",
+        "models/tooling/BlastPositive.tla",
+        "1",
+        "BlastPositive"
+      ]
+    ]
+  },
+  "P01": {
+    "required": [
+      [
+        "declaration",
+        "ReceiveChronologyProof!PreserveChronology",
+        "models/interaction/ReceiveChronologyProof.tla",
+        "7"
+      ]
+    ],
+    "exact": true
+  },
+  "P02": {
+    "required": [
+      [
+        "lemma",
+        "ReceiveChronologyAdvanceProof!AdvanceChronology",
+        "models/interaction/ReceiveChronologyAdvanceProof.tla",
+        "113"
+      ]
+    ],
+    "exact": true
+  },
+  "P03": {
+    "required": [
+      [
+        "cites",
+        "ReceiveChronologyAdvanceProof!AdvanceChronology",
+        "models/interaction/ReceiveChronologyProof.tla",
+        "8"
+      ],
+      [
+        "cites",
+        "ReceiveChronologyProducerProof!PublishChronology",
+        "models/interaction/ReceiveChronologyProof.tla",
+        "8"
+      ],
+      [
+        "cites",
+        "ReceiveChronologyProducerProof!MakeAvailableChronology",
+        "models/interaction/ReceiveChronologyProof.tla",
+        "8"
+      ],
+      [
+        "cites",
+        "ReceiveChronologyCaptureProof!CaptureChronology",
+        "models/interaction/ReceiveChronologyProof.tla",
+        "8"
+      ],
+      [
+        "cites",
+        "ReceiveChronologyCaptureProof!ReconcileChronology",
+        "models/interaction/ReceiveChronologyProof.tla",
+        "9"
+      ],
+      [
+        "cites",
+        "ReceiveChronologyOfferProof!OfferChronology",
+        "models/interaction/ReceiveChronologyProof.tla",
+        "9"
+      ],
+      [
+        "cites",
+        "ReceiveChronologyFrameProof!CancelChronology",
+        "models/interaction/ReceiveChronologyProof.tla",
+        "9"
+      ],
+      [
+        "cites",
+        "ReceiveChronologyFrameProof!ReuseChronology",
+        "models/interaction/ReceiveChronologyProof.tla",
+        "9"
+      ],
+      [
+        "cites",
+        "ReceiveChronologyFrameProof!NotifyChronology",
+        "models/interaction/ReceiveChronologyProof.tla",
+        "9"
+      ],
+      [
+        "cites",
+        "ReceiveChronologyProof!StutterChronology",
+        "models/interaction/ReceiveChronologyProof.tla",
+        "10"
+      ],
+      [
+        "expands",
+        "Receive!Next",
+        "models/interaction/ReceiveChronologyProof.tla",
+        "10"
+      ],
+      [
+        "expands",
+        "Receive!SupplyEpisode",
+        "models/interaction/ReceiveChronologyProof.tla",
+        "10"
+      ]
+    ],
+    "exact": true
+  },
+  "P04": {
+    "required": [
+      [
+        "cites",
+        "ReceiveSafety!InvariantPreservation",
+        "ReceiveChronologyProof!PreserveChronology",
+        "models/interaction/ReceiveSafety.tla",
+        "9"
+      ],
+      [
+        "cites",
+        "ReceiveSafety!Safety",
+        "ReceiveSafety!InvariantPreservation",
+        "models/interaction/ReceiveSafety.tla",
+        "13"
+      ]
+    ],
+    "exact": true
+  },
+  "P05": {
+    "required": [
+      [
+        "cites",
+        "ReceiveSafety!InitialInvariant",
+        "models/interaction/ReceiveSafety.tla",
+        "13"
+      ],
+      [
+        "cites",
+        "ReceiveSafety!InvariantPreservation",
+        "models/interaction/ReceiveSafety.tla",
+        "13"
+      ],
+      [
+        "expands",
+        "Receive!Spec",
+        "models/interaction/ReceiveSafety.tla",
+        "13"
+      ],
+      [
+        "obligation_hypotheses",
+        "unavailable"
+      ]
+    ],
+    "exact": true
+  },
+  "P06": {
+    "required": [
+      [
+        "invariant",
+        "Counter!AlwaysZero",
+        "models/tooling/Counter.tla",
+        "9"
+      ],
+      [
+        "configuration",
+        "models/tooling/FalseInvariant.cfg",
+        "2"
+      ],
+      [
+        "initial_value",
+        "0"
+      ],
+      [
+        "successor_value",
+        "1"
+      ],
+      [
+        "outcome",
+        "property_violated"
+      ]
+    ],
+    "exact": true
+  }
+}

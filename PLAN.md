@@ -311,9 +311,17 @@ Files: benchmarks/runner.py, score.py, tasks/pilot.json, tasks/navigation.json, 
 
 Interfaces: prepare_corpus(root: Path, revision: str) -> CorpusManifest; run_case(case: BenchmarkCase, condition: str, run_id: str) -> BenchmarkRecord; score(record: BenchmarkRecord, expected: OracleEntry) -> Score.
 
-- [ ] Tests: manifest rejects the wrong revision, dirty benchmark input or mismatched tool digest; output is sufficient to replay an indexing run; positive and negative graph-oracle cases are scored correctly; timeout and wrong answers are retained; paired metrics do not mix unmatched sessions.
-- [ ] Implement SlytherOS suite-aware context configuration, immutable corpus manifest, reference oracle, machine-readable results and deterministic task scoring. Run the interaction and composition corpus workloads and record build/query resource measurements. Expand to all six product suites.
-- [ ] Establish the six-task paired pilot in section 5 and run it only within an approved execution budget. Run uv run --locked pytest tests/integration/test_benchmark.py -v. Gate: semantic fixture/oracle correctness and reproducible corpus measurement, with explicit performance findings.
+- [x] Tests: manifest rejects the wrong revision, dirty benchmark input or mismatched tool digest; output is sufficient to replay an indexing run; positive and negative graph-oracle cases are scored correctly; timeout and wrong answers are retained; paired metrics do not mix unmatched sessions.
+- [x] Implement SlytherOS suite-aware context configuration, immutable corpus manifest, reference oracle, machine-readable results and deterministic task scoring. Run the interaction and composition corpus workloads and record build/query resource measurements. Expand to all six product suites.
+- [x] Establish the six-task paired pilot in section 5 and run it only within an approved execution budget. Run uv run --locked pytest tests/integration/test_benchmark.py -v. Gate: semantic fixture/oracle correctness and reproducible corpus measurement, with explicit performance findings.
+
+Execution approach
+
+1. Validate the pinned SlytherOS commit, benchmark inputs and supplied tool digests. Derive separate workspace configurations from the suite inventories and record replay inputs and per-context coverage.
+2. Freeze the navigation oracle and query workload from source. Run the existing index and query services in isolated processes, retain per-run results, and compare the measurements with the proposed targets.
+3. Freeze six paired tasks, validate deterministic scoring and matched-session aggregation, and require a separately approved budget before running agent sessions.
+
+The [benchmark guide](docs/benchmark.md) records the replay procedure, coverage limits and host results. All six product suites are measured; the full composition build exceeded the proposed 2400-second cap in two attempts and is recorded as an explicit performance finding, with a single-root composition probe providing the reproducible composition measurement. The 12 benchmark tests passed, including the pinned-corpus and live replay tests. The full suite passed 194 tests with one existing skip unrelated to this task. Ruff passed. The paired agent tasks and rubrics are frozen. The 12 agent sessions require an approved budget.
 
 ### Task 8. Job execution and TLC (R3)
 

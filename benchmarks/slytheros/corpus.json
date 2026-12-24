@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "revision": "bcc5761c9ecbc2d6e77331b2d371c8dbe5b09465",
+  "inputs_sha256": "286e61fcdcfe58b308f34b16179c1be3d802f805e9e5b85cf436d44b0f941118",
+  "tlaps_sha256": "9afe54984062748a0568966434cc0945d682f8cd89fdbc38f73b5579751b0c55",
+  "suites": [
+    "interaction",
+    "composition",
+    "communication",
+    "lifecycle",
+    "synchronization",
+    "faults",
+    "tooling"
+  ]
+}

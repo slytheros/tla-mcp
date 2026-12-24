@@ -1,0 +1,1284 @@
+{
+  "corpus_sha256": "286e61fcdcfe58b308f34b16179c1be3d802f805e9e5b85cf436d44b0f941118",
+  "host": {
+    "java_sha256": "1eae9b87f97201ad572de780d47277d61f6cc8db1acd426e626a4e364667a094",
+    "java_version": "openjdk version \"25.0.5.1\" 2026-11-17\nOpenJDK Runtime Environment (build 25.0.5.1+2-1-26.04.1-Ubuntu)\nOpenJDK 64-Bit Server VM (build 25.0.5.1+2-1-26.04.1-Ubuntu, mixed mode, sharing)",
+    "memory": "MemTotal:       32011692 kB",
+    "platform": "Linux-7.0.0-48-generic-x86_64-with-glibc2.43",
+    "python": "3.15.3 (main, Dec 11 2026, 14:16:08) [Clang 23.1.3 ]"
+  },
+  "incremental": {
+    "S05-import": {
+      "after_sha256": "8743d37f3760ff364c75a8b2c0521d36716976087cd639ce9476a28b45389454",
+      "after_snapshot": "34232739b5a0a93a45647f9e31c915936c3b0e89382611ad1bcb10361f96c0c3",
+      "before_sha256": "a9e1f6a9f6831ab326aae73cf2d7d224e73b3342c661251eafbadd7b795dc401",
+      "before_snapshot": "d9e7c33c6f7d8067f8346caa1a5941d3d235ef674a4250a6151b2c084e5b4a08",
+      "expected_consumers": [
+        "models/interaction/Receive.tla",
+        "models/interaction/ReceiveActionFacts.tla",
+        "models/interaction/ReceiveAuthorizationSafetyProof.tla",
+        "models/interaction/ReceiveChronologyAdvanceProof.tla",
+        "models/interaction/ReceiveChronologyCaptureProof.tla",
+        "models/interaction/ReceiveChronologyFacts.tla",
+        "models/interaction/ReceiveChronologyFrameProof.tla",
+        "models/interaction/ReceiveChronologyOfferProof.tla",
+        "models/interaction/ReceiveChronologyProducerProof.tla",
+        "models/interaction/ReceiveChronologyProof.tla",
+        "models/interaction/ReceiveControlFacts.tla",
+        "models/interaction/ReceiveCopySafetyProof.tla",
+        "models/interaction/ReceiveCountProof.tla",
+        "models/interaction/ReceiveDataFacts.tla",
+        "models/interaction/ReceiveDomainProof.tla",
+        "models/interaction/ReceiveFinite.tla",
+        "models/interaction/ReceiveFrames.tla",
+        "models/interaction/ReceiveGateDataProof.tla",
+        "models/interaction/ReceiveGateLifetimeProof.tla",
+        "models/interaction/ReceiveGateProof.tla",
+        "models/interaction/ReceiveGateStateProof.tla",
+        "models/interaction/ReceiveInvariant.tla",
+        "models/interaction/ReceiveProgress.tla",
+        "models/interaction/ReceiveProgressFacts.tla",
+        "models/interaction/ReceiveProtocolProof.tla",
+        "models/interaction/ReceiveRetirementProof.tla",
+        "models/interaction/ReceiveSafety.tla",
+        "models/interaction/ReceiveSelectionSafetyProof.tla",
+        "models/interaction/ReceiveStageDataProof.tla",
+        "models/interaction/ReceiveStageFacts.tla",
+        "models/interaction/ReceiveStageOfferProof.tla",
+        "models/interaction/ReceiveStageProof.tla",
+        "models/interaction/ReceiveStageReturnProof.tla"
+      ],
+      "historical_stale": true,
+      "indexed_consumers": [
+        "models/interaction/Receive.tla",
+        "models/interaction/ReceiveActionFacts.tla",
+        "models/interaction/ReceiveAuthorizationSafetyProof.tla",
+        "models/interaction/ReceiveChronologyAdvanceProof.tla",
+        "models/interaction/ReceiveChronologyCaptureProof.tla",
+        "models/interaction/ReceiveChronologyFacts.tla",
+        "models/interaction/ReceiveChronologyFrameProof.tla",
+        "models/interaction/ReceiveChronologyOfferProof.tla",
+        "models/interaction/ReceiveChronologyProducerProof.tla",
+        "models/interaction/ReceiveChronologyProof.tla",
+        "models/interaction/ReceiveControlFacts.tla",
+        "models/interaction/ReceiveCopySafetyProof.tla",
+        "models/interaction/ReceiveCountProof.tla",
+        "models/interaction/ReceiveDataFacts.tla",
+        "models/interaction/ReceiveDomainProof.tla",
+        "models/interaction/ReceiveFinite.tla",
+        "models/interaction/ReceiveFrames.tla",
+        "models/interaction/ReceiveGateDataProof.tla",
+        "models/interaction/ReceiveGateLifetimeProof.tla",
+        "models/interaction/ReceiveGateProof.tla",
+        "models/interaction/ReceiveGateStateProof.tla",
+        "models/interaction/ReceiveInvariant.tla",
+        "models/interaction/ReceiveProgress.tla",
+        "models/interaction/ReceiveProgressFacts.tla",
+        "models/interaction/ReceiveProtocolProof.tla",
+        "models/interaction/ReceiveRetirementProof.tla",
+        "models/interaction/ReceiveSafety.tla",
+        "models/interaction/ReceiveSelectionSafetyProof.tla",
+        "models/interaction/ReceiveStageDataProof.tla",
+        "models/interaction/ReceiveStageFacts.tla",
+        "models/interaction/ReceiveStageOfferProof.tla",
+        "models/interaction/ReceiveStageProof.tla",
+        "models/interaction/ReceiveStageReturnProof.tla"
+      ],
+      "passed": true,
+      "peak_rss_bytes": 1144909824,
+      "reanalysed": [
+        "models/interaction/Receive.tla",
+        "models/interaction/ReceiveActionFacts.tla",
+        "models/interaction/ReceiveAuthorizationSafetyProof.tla",
+        "models/interaction/ReceiveChronologyAdvanceProof.tla",
+        "models/interaction/ReceiveChronologyCaptureProof.tla",
+        "models/interaction/ReceiveChronologyFacts.tla",
+        "models/interaction/ReceiveChronologyFrameProof.tla",
+        "models/interaction/ReceiveChronologyOfferProof.tla",
+        "models/interaction/ReceiveChronologyProducerProof.tla",
+        "models/interaction/ReceiveChronologyProof.tla",
+        "models/interaction/ReceiveControlFacts.tla",
+        "models/interaction/ReceiveCopySafetyProof.tla",
+        "models/interaction/ReceiveCountProof.tla",
+        "models/interaction/ReceiveDataFacts.tla",
+        "models/interaction/ReceiveDomainProof.tla",
+        "models/interaction/ReceiveFinite.tla",
+        "models/interaction/ReceiveFrames.tla",
+        "models/interaction/ReceiveGateDataProof.tla",
+        "models/interaction/ReceiveGateLifetimeProof.tla",
+        "models/interaction/ReceiveGateProof.tla",
+        "models/interaction/ReceiveGateStateProof.tla",
+        "models/interaction/ReceiveInvariant.tla",
+        "models/interaction/ReceiveProgress.tla",
+        "models/interaction/ReceiveProgressFacts.tla",
+        "models/interaction/ReceiveProtocolProof.tla",
+        "models/interaction/ReceiveRetirementProof.tla",
+        "models/interaction/ReceiveSafety.tla",
+        "models/interaction/ReceiveSelectionSafetyProof.tla",
+        "models/interaction/ReceiveStageDataProof.tla",
+        "models/interaction/ReceiveStageFacts.tla",
+        "models/interaction/ReceiveStageOfferProof.tla",
+        "models/interaction/ReceiveStageProof.tla",
+        "models/interaction/ReceiveStageReturnProof.tla"
+      ],
+      "reused": [
+        "models/interaction/ArbitrationProbe.tla",
+        "models/interaction/TemporalEliminationProbe.tla",
+        "models/interaction/TemporalProbe.tla"
+      ],
+      "seconds": 98.82062152397702,
+      "status": "ok"
+    },
+    "S05-leaf": {
+      "after_sha256": "27ce1d693a412e53aa1a049a48dfb8b06c59044d381363737395e1877390f9a2",
+      "after_snapshot": "ec5c914cc31a38f163e46decc1121b6597bf1bc763825d68fee88028d36b6fb3",
+      "before_sha256": "141525204a5de421ad3a84f1d23307d8fe2996dea49d321b6bde8675ca375ff3",
+      "before_snapshot": "cbebdac0c5af9f288794057ce8a33f29afe6e5b798be393f0927effdaf0c2d37",
+      "expected_consumers": [
+        "models/interaction/ArbitrationProbe.tla"
+      ],
+      "historical_stale": true,
+      "indexed_consumers": [
+        "models/interaction/ArbitrationProbe.tla"
+      ],
+      "passed": true,
+      "peak_rss_bytes": 665468928,
+      "reanalysed": [
+        "models/interaction/ArbitrationProbe.tla"
+      ],
+      "reused": [
+        "models/interaction/Receive.tla",
+        "models/interaction/ReceiveActionFacts.tla",
+        "models/interaction/ReceiveAuthorizationSafetyProof.tla",
+        "models/interaction/ReceiveChronologyAdvanceProof.tla",
+        "models/interaction/ReceiveChronologyCaptureProof.tla",
+        "models/interaction/ReceiveChronologyFacts.tla",
+        "models/interaction/ReceiveChronologyFrameProof.tla",
+        "models/interaction/ReceiveChronologyOfferProof.tla",
+        "models/interaction/ReceiveChronologyProducerProof.tla",
+        "models/interaction/ReceiveChronologyProof.tla",
+        "models/interaction/ReceiveControlFacts.tla",
+        "models/interaction/ReceiveCopySafetyProof.tla",
+        "models/interaction/ReceiveCountProof.tla",
+        "models/interaction/ReceiveDataFacts.tla",
+        "models/interaction/ReceiveDomainProof.tla",
+        "models/interaction/ReceiveFinite.tla",
+        "models/interaction/ReceiveFrames.tla",
+        "models/interaction/ReceiveGateDataProof.tla",
+        "models/interaction/ReceiveGateLifetimeProof.tla",
+        "models/interaction/ReceiveGateProof.tla",
+        "models/interaction/ReceiveGateStateProof.tla",
+        "models/interaction/ReceiveInvariant.tla",
+        "models/interaction/ReceiveProgress.tla",
+        "models/interaction/ReceiveProgressFacts.tla",
+        "models/interaction/ReceiveProtocolProof.tla",
+        "models/interaction/ReceiveRetirementProof.tla",
+        "models/interaction/ReceiveSafety.tla",
+        "models/interaction/ReceiveSelectionSafetyProof.tla",
+        "models/interaction/ReceiveStageDataProof.tla",
+        "models/interaction/ReceiveStageFacts.tla",
+        "models/interaction/ReceiveStageOfferProof.tla",
+        "models/interaction/ReceiveStageProof.tla",
+        "models/interaction/ReceiveStageReturnProof.tla",
+        "models/interaction/TemporalEliminationProbe.tla",
+        "models/interaction/TemporalProbe.tla"
+      ],
+      "seconds": 25.118350770993857,
+      "status": "ok"
+    }
+  },
+  "instruments": {
+    "communication": {
+      "affinity": [
+        4,
+        5,
+        6,
+        7
+      ],
+      "runner_sha256": "f4841721b37b0f6c8395173e6581ecc189e97f039b6da8b5cff9e0e73ec48f4a",
+      "workload_sha256": {
+        "navigation.json": "768d254147a5d3b4b2338c5fab48123ca6d050bd9011fb2038c0157d94536ff8",
+        "oracle.json": "bf5ca189aab8cebe3fe1694bdbe791c4f4a609c7ac9dd1e935101fdcb7716715"
+      }
+    },
+    "composition": {
+      "affinity": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "runner_sha256": "f4841721b37b0f6c8395173e6581ecc189e97f039b6da8b5cff9e0e73ec48f4a",
+      "workload_sha256": {
+        "navigation.json": "768d254147a5d3b4b2338c5fab48123ca6d050bd9011fb2038c0157d94536ff8",
+        "oracle.json": "bf5ca189aab8cebe3fe1694bdbe791c4f4a609c7ac9dd1e935101fdcb7716715"
+      }
+    },
+    "edits": {
+      "affinity": [
+        16,
+        17,
+        18,
+        19
+      ],
+      "runner_sha256": "d2653051a4154f2beba4959fdfac0bf109946cf038b433549b06ffa8d4e30802",
+      "workload_sha256": {
+        "navigation.json": "e4599d29baf7f8f19ac75e31240f9d3b2b1ef66e1173d1deaa2b0e311890d96c",
+        "oracle.json": "d6ec84266a6c1ce327952e0481846113fae381ac1fc2d0ce2577882fed790db8"
+      }
+    },
+    "interaction": {
+      "affinity": [
+        12,
+        13,
+        14,
+        15
+      ],
+      "runner_sha256": "f4841721b37b0f6c8395173e6581ecc189e97f039b6da8b5cff9e0e73ec48f4a",
+      "workload_sha256": {
+        "navigation.json": "768d254147a5d3b4b2338c5fab48123ca6d050bd9011fb2038c0157d94536ff8",
+        "oracle.json": "bf5ca189aab8cebe3fe1694bdbe791c4f4a609c7ac9dd1e935101fdcb7716715"
+      }
+    },
+    "lifecycle": {
+      "affinity": [
+        8,
+        9,
+        10,
+        11
+      ],
+      "runner_sha256": "f4841721b37b0f6c8395173e6581ecc189e97f039b6da8b5cff9e0e73ec48f4a",
+      "workload_sha256": {
+        "navigation.json": "768d254147a5d3b4b2338c5fab48123ca6d050bd9011fb2038c0157d94536ff8",
+        "oracle.json": "bf5ca189aab8cebe3fe1694bdbe791c4f4a609c7ac9dd1e935101fdcb7716715"
+      }
+    },
+    "probe": {
+      "affinity": [
+        8,
+        9,
+        10,
+        11
+      ],
+      "runner_sha256": "667f796df15fc79e8dc10f74ccc98a9409fcfa0d72022a63e11c90eaa7c7489a",
+      "workload_sha256": {
+        "navigation.json": "e4599d29baf7f8f19ac75e31240f9d3b2b1ef66e1173d1deaa2b0e311890d96c",
+        "oracle.json": "d6ec84266a6c1ce327952e0481846113fae381ac1fc2d0ce2577882fed790db8"
+      }
+    }
+  },
+  "jar_sha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88",
+  "notes": {
+    "composition": "2 full-suite build attempts of 380 roots each reached the 2400 s run cap without completing; the third configured attempt was stopped after two consecutive timeouts. The composition-probe workload provides the reproducible single-root composition measurement."
+  },
+  "observed_utc": "2026-12-24",
+  "revision": "bcc5761c9ecbc2d6e77331b2d371c8dbe5b09465",
+  "schema_version": 1,
+  "tlaps_sha256": "9afe54984062748a0568966434cc0945d682f8cd89fdbc38f73b5579751b0c55",
+  "workloads": {
+    "communication": {
+      "build_range_seconds": [
+        649.6885106519912,
+        763.1583827460126
+      ],
+      "median_build_seconds": 666.1873873119766,
+      "runs": [
+        {
+          "build_seconds": 763.1583827460126,
+          "coverage": "partial",
+          "database_bytes": 8155217920,
+          "diagnostic_counts": {
+            "anonymous_parameter": 160,
+            "coverage_limitation": 267,
+            "frontend_unavailable": 1,
+            "proof_def_location_unavailable": 71,
+            "unresolved_reference": 87689
+          },
+          "elapsed_seconds": 767.6493701799773,
+          "errors": [
+            {
+              "code": "frontend_unavailable",
+              "message": "syntax error: line 1, column 0",
+              "severity": "error",
+              "span": null
+            }
+          ],
+          "failed_queries": 25,
+          "failed_query_ids": [
+            "communication-1-3",
+            "communication-1-7",
+            "communication-1-11",
+            "communication-1-15",
+            "communication-1-19",
+            "communication-1-23",
+            "communication-1-27",
+            "communication-1-31",
+            "communication-1-35",
+            "communication-1-39",
+            "communication-1-43",
+            "communication-1-47",
+            "communication-1-51",
+            "communication-1-55",
+            "communication-1-59",
+            "communication-1-63",
+            "communication-1-67",
+            "communication-1-71",
+            "communication-1-75",
+            "communication-1-79",
+            "communication-1-83",
+            "communication-1-87",
+            "communication-1-91",
+            "communication-1-95",
+            "communication-1-99"
+          ],
+          "oracle": {
+            "communication-ChannelStore": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "communication-ChannelStoreAcquireTypes": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "communication-ChannelStoreInitProof": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "communication-ChannelStoreOrderProof": {
+              "false_negatives": 1,
+              "false_positives": 0,
+              "passed": false,
+              "true_positives": 0
+            }
+          },
+          "peak_rss_bytes": 3471626240,
+          "query_count": 100,
+          "query_p95_seconds": 0.043516200996236876,
+          "roots": 161,
+          "run_id": "communication-1",
+          "status": "ok",
+          "unavailable_roots": [
+            "models/communication/ChannelStoreOrderProof.tla"
+          ],
+          "workers": 4
+        },
+        {
+          "build_seconds": 666.1873873119766,
+          "coverage": "partial",
+          "database_bytes": 8176611328,
+          "diagnostic_counts": {
+            "anonymous_parameter": 161,
+            "coverage_limitation": 268,
+            "proof_def_location_unavailable": 72,
+            "unresolved_reference": 87714
+          },
+          "elapsed_seconds": 669.9458975740126,
+          "errors": [],
+          "failed_queries": 0,
+          "failed_query_ids": [],
+          "oracle": {
+            "communication-ChannelStore": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "communication-ChannelStoreAcquireTypes": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "communication-ChannelStoreInitProof": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "communication-ChannelStoreOrderProof": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            }
+          },
+          "peak_rss_bytes": 4105728000,
+          "query_count": 100,
+          "query_p95_seconds": 0.03540930899907835,
+          "roots": 161,
+          "run_id": "communication-2",
+          "status": "ok",
+          "unavailable_roots": [],
+          "workers": 4
+        },
+        {
+          "build_seconds": 649.6885106519912,
+          "coverage": "partial",
+          "database_bytes": 8159215616,
+          "diagnostic_counts": {
+            "anonymous_parameter": 161,
+            "coverage_limitation": 268,
+            "proof_def_location_unavailable": 72,
+            "unresolved_reference": 87714
+          },
+          "elapsed_seconds": 653.6023315050115,
+          "errors": [],
+          "failed_queries": 0,
+          "failed_query_ids": [],
+          "oracle": {
+            "communication-ChannelStore": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "communication-ChannelStoreAcquireTypes": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "communication-ChannelStoreInitProof": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "communication-ChannelStoreOrderProof": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            }
+          },
+          "peak_rss_bytes": 3967713280,
+          "query_count": 100,
+          "query_p95_seconds": 0.03509182998095639,
+          "roots": 161,
+          "run_id": "communication-3",
+          "status": "ok",
+          "unavailable_roots": [],
+          "workers": 4
+        }
+      ]
+    },
+    "composition": {
+      "build_range_seconds": null,
+      "median_build_seconds": null,
+      "runs": [
+        {
+          "elapsed_seconds": 2400.404426525987,
+          "peak_rss_bytes": 15445278720,
+          "run_id": "composition-1",
+          "status": "timeout",
+          "workers": 4
+        },
+        {
+          "elapsed_seconds": 2400.3832959609863,
+          "peak_rss_bytes": 17841958912,
+          "run_id": "composition-2",
+          "status": "timeout",
+          "workers": 4
+        }
+      ]
+    },
+    "composition-probe": {
+      "build_range_seconds": [
+        3.154667053022422,
+        3.5206383659970015
+      ],
+      "median_build_seconds": 3.445640629011905,
+      "runs": [
+        {
+          "build_seconds": 3.5206383659970015,
+          "coverage": "partial",
+          "database_bytes": 44703744,
+          "diagnostic_counts": {
+            "anonymous_parameter": 1,
+            "coverage_limitation": 2
+          },
+          "elapsed_seconds": 17.262005770986434,
+          "errors": [],
+          "failed_queries": 0,
+          "failed_query_ids": [],
+          "oracle": {
+            "S04-a": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "S04-b": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "S04-c": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "S04-negative": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 0
+            }
+          },
+          "peak_rss_bytes": 243294208,
+          "query_count": 100,
+          "query_p95_seconds": 0.16028977098176256,
+          "roots": 1,
+          "run_id": "composition-probe-1",
+          "status": "ok",
+          "unavailable_roots": [],
+          "workers": 4
+        },
+        {
+          "build_seconds": 3.445640629011905,
+          "coverage": "partial",
+          "database_bytes": 44675072,
+          "diagnostic_counts": {
+            "anonymous_parameter": 1,
+            "coverage_limitation": 2
+          },
+          "elapsed_seconds": 14.261519929015776,
+          "errors": [],
+          "failed_queries": 0,
+          "failed_query_ids": [],
+          "oracle": {
+            "S04-a": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "S04-b": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "S04-c": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "S04-negative": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 0
+            }
+          },
+          "peak_rss_bytes": 243597312,
+          "query_count": 100,
+          "query_p95_seconds": 0.10740387599798851,
+          "roots": 1,
+          "run_id": "composition-probe-2",
+          "status": "ok",
+          "unavailable_roots": [],
+          "workers": 4
+        },
+        {
+          "build_seconds": 3.154667053022422,
+          "coverage": "partial",
+          "database_bytes": 44752896,
+          "diagnostic_counts": {
+            "anonymous_parameter": 1,
+            "coverage_limitation": 2
+          },
+          "elapsed_seconds": 13.487946036999347,
+          "errors": [],
+          "failed_queries": 0,
+          "failed_query_ids": [],
+          "oracle": {
+            "S04-a": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "S04-b": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "S04-c": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "S04-negative": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 0
+            }
+          },
+          "peak_rss_bytes": 261849088,
+          "query_count": 100,
+          "query_p95_seconds": 0.11105661201872863,
+          "roots": 1,
+          "run_id": "composition-probe-3",
+          "status": "ok",
+          "unavailable_roots": [],
+          "workers": 4
+        }
+      ]
+    },
+    "faults": {
+      "build_range_seconds": [
+        11.217622243973892,
+        11.569167460023891
+      ],
+      "median_build_seconds": 11.217790074006189,
+      "runs": [
+        {
+          "build_seconds": 11.217622243973892,
+          "coverage": "partial",
+          "database_bytes": 57745408,
+          "diagnostic_counts": {
+            "anonymous_parameter": 15,
+            "coverage_limitation": 15,
+            "unresolved_reference": 360
+          },
+          "elapsed_seconds": 12.68785956298234,
+          "errors": [],
+          "failed_queries": 0,
+          "failed_query_ids": [],
+          "oracle": {
+            "faults-FaultContainment": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "faults-FaultContainmentFinite": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "faults-FaultContainmentProof": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "faults-FaultContainmentScenarios": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            }
+          },
+          "peak_rss_bytes": 489312256,
+          "query_count": 100,
+          "query_p95_seconds": 0.011419871007092297,
+          "roots": 15,
+          "run_id": "faults-1",
+          "status": "ok",
+          "unavailable_roots": [],
+          "workers": 4
+        },
+        {
+          "build_seconds": 11.217790074006189,
+          "coverage": "partial",
+          "database_bytes": 57729024,
+          "diagnostic_counts": {
+            "anonymous_parameter": 15,
+            "coverage_limitation": 15,
+            "unresolved_reference": 360
+          },
+          "elapsed_seconds": 12.846743593981955,
+          "errors": [],
+          "failed_queries": 0,
+          "failed_query_ids": [],
+          "oracle": {
+            "faults-FaultContainment": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "faults-FaultContainmentFinite": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "faults-FaultContainmentProof": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "faults-FaultContainmentScenarios": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            }
+          },
+          "peak_rss_bytes": 434688000,
+          "query_count": 100,
+          "query_p95_seconds": 0.012395035999361426,
+          "roots": 15,
+          "run_id": "faults-2",
+          "status": "ok",
+          "unavailable_roots": [],
+          "workers": 4
+        },
+        {
+          "build_seconds": 11.569167460023891,
+          "coverage": "partial",
+          "database_bytes": 57823232,
+          "diagnostic_counts": {
+            "anonymous_parameter": 15,
+            "coverage_limitation": 15,
+            "unresolved_reference": 360
+          },
+          "elapsed_seconds": 13.162471132993232,
+          "errors": [],
+          "failed_queries": 0,
+          "failed_query_ids": [],
+          "oracle": {
+            "faults-FaultContainment": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "faults-FaultContainmentFinite": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "faults-FaultContainmentProof": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "faults-FaultContainmentScenarios": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            }
+          },
+          "peak_rss_bytes": 400162816,
+          "query_count": 100,
+          "query_p95_seconds": 0.01210909298970364,
+          "roots": 15,
+          "run_id": "faults-3",
+          "status": "ok",
+          "unavailable_roots": [],
+          "workers": 4
+        }
+      ]
+    },
+    "interaction": {
+      "build_range_seconds": [
+        77.20380131099955,
+        78.38599369997974
+      ],
+      "median_build_seconds": 78.34952188099851,
+      "runs": [
+        {
+          "build_seconds": 78.38599369997974,
+          "coverage": "partial",
+          "database_bytes": 636076032,
+          "diagnostic_counts": {
+            "anonymous_parameter": 34,
+            "coverage_limitation": 34,
+            "frontend_unavailable": 2,
+            "unresolved_reference": 7036
+          },
+          "elapsed_seconds": 81.57352243197965,
+          "errors": [
+            {
+              "code": "frontend_unavailable",
+              "message": "syntax error: line 1, column 0",
+              "severity": "error",
+              "span": null
+            },
+            {
+              "code": "frontend_unavailable",
+              "message": "syntax error: line 1, column 0",
+              "severity": "error",
+              "span": null
+            }
+          ],
+          "failed_queries": 0,
+          "failed_query_ids": [],
+          "oracle": {
+            "S01": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "S02-cites": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 10
+            },
+            "S02-def": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 2
+            },
+            "S03": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 2
+            }
+          },
+          "peak_rss_bytes": 1029828608,
+          "query_count": 100,
+          "query_p95_seconds": 0.027953970013186336,
+          "roots": 36,
+          "run_id": "interaction-1",
+          "status": "ok",
+          "unavailable_roots": [
+            "models/interaction/ArbitrationProbe.tla",
+            "models/interaction/ReceiveDomainProof.tla"
+          ],
+          "workers": 4
+        },
+        {
+          "build_seconds": 77.20380131099955,
+          "coverage": "partial",
+          "database_bytes": 638623744,
+          "diagnostic_counts": {
+            "anonymous_parameter": 35,
+            "coverage_limitation": 35,
+            "frontend_unavailable": 1,
+            "unresolved_reference": 7085
+          },
+          "elapsed_seconds": 80.48519801200018,
+          "errors": [
+            {
+              "code": "frontend_unavailable",
+              "message": "syntax error: line 1, column 0",
+              "severity": "error",
+              "span": null
+            }
+          ],
+          "failed_queries": 0,
+          "failed_query_ids": [],
+          "oracle": {
+            "S01": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "S02-cites": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 10
+            },
+            "S02-def": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 2
+            },
+            "S03": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 2
+            }
+          },
+          "peak_rss_bytes": 1173999616,
+          "query_count": 100,
+          "query_p95_seconds": 0.02772290402208455,
+          "roots": 36,
+          "run_id": "interaction-2",
+          "status": "ok",
+          "unavailable_roots": [
+            "models/interaction/ReceiveChronologyOfferProof.tla"
+          ],
+          "workers": 4
+        },
+        {
+          "build_seconds": 78.34952188099851,
+          "coverage": "partial",
+          "database_bytes": 652697600,
+          "diagnostic_counts": {
+            "anonymous_parameter": 36,
+            "coverage_limitation": 36,
+            "unresolved_reference": 7245
+          },
+          "elapsed_seconds": 81.41662263299804,
+          "errors": [],
+          "failed_queries": 0,
+          "failed_query_ids": [],
+          "oracle": {
+            "S01": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "S02-cites": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 10
+            },
+            "S02-def": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 2
+            },
+            "S03": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 2
+            }
+          },
+          "peak_rss_bytes": 985968640,
+          "query_count": 100,
+          "query_p95_seconds": 0.02711031399667263,
+          "roots": 36,
+          "run_id": "interaction-3",
+          "status": "ok",
+          "unavailable_roots": [],
+          "workers": 4
+        }
+      ]
+    },
+    "lifecycle": {
+      "build_range_seconds": [
+        125.15467527101282,
+        127.55161704600323
+      ],
+      "median_build_seconds": 126.62935069698142,
+      "runs": [
+        {
+          "build_seconds": 127.55161704600323,
+          "coverage": "partial",
+          "database_bytes": 1245548544,
+          "diagnostic_counts": {
+            "anonymous_parameter": 55,
+            "coverage_limitation": 55,
+            "unresolved_reference": 16716
+          },
+          "elapsed_seconds": 130.17268299800344,
+          "errors": [],
+          "failed_queries": 0,
+          "failed_query_ids": [],
+          "oracle": {
+            "lifecycle-CheckpointChronologyProof": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "lifecycle-CheckpointEpisodeAuthorizationProof": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "lifecycle-CheckpointExitEndpointProof": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "lifecycle-CheckpointExitEndpointScenario": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            }
+          },
+          "peak_rss_bytes": 1372729344,
+          "query_count": 100,
+          "query_p95_seconds": 0.025550421996740624,
+          "roots": 55,
+          "run_id": "lifecycle-1",
+          "status": "ok",
+          "unavailable_roots": [],
+          "workers": 4
+        },
+        {
+          "build_seconds": 126.62935069698142,
+          "coverage": "partial",
+          "database_bytes": 1246035968,
+          "diagnostic_counts": {
+            "anonymous_parameter": 55,
+            "coverage_limitation": 55,
+            "unresolved_reference": 16716
+          },
+          "elapsed_seconds": 128.85764909698628,
+          "errors": [],
+          "failed_queries": 0,
+          "failed_query_ids": [],
+          "oracle": {
+            "lifecycle-CheckpointChronologyProof": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "lifecycle-CheckpointEpisodeAuthorizationProof": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "lifecycle-CheckpointExitEndpointProof": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "lifecycle-CheckpointExitEndpointScenario": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            }
+          },
+          "peak_rss_bytes": 1567121408,
+          "query_count": 100,
+          "query_p95_seconds": 0.02114427200285718,
+          "roots": 55,
+          "run_id": "lifecycle-2",
+          "status": "ok",
+          "unavailable_roots": [],
+          "workers": 4
+        },
+        {
+          "build_seconds": 125.15467527101282,
+          "coverage": "partial",
+          "database_bytes": 1244848128,
+          "diagnostic_counts": {
+            "anonymous_parameter": 55,
+            "coverage_limitation": 55,
+            "unresolved_reference": 16716
+          },
+          "elapsed_seconds": 127.68984345899662,
+          "errors": [],
+          "failed_queries": 0,
+          "failed_query_ids": [],
+          "oracle": {
+            "lifecycle-CheckpointChronologyProof": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "lifecycle-CheckpointEpisodeAuthorizationProof": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "lifecycle-CheckpointExitEndpointProof": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "lifecycle-CheckpointExitEndpointScenario": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            }
+          },
+          "peak_rss_bytes": 1256894464,
+          "query_count": 100,
+          "query_p95_seconds": 0.024438115011435002,
+          "roots": 55,
+          "run_id": "lifecycle-3",
+          "status": "ok",
+          "unavailable_roots": [],
+          "workers": 4
+        }
+      ]
+    },
+    "synchronization": {
+      "build_range_seconds": [
+        255.6477514040016,
+        277.6221175309911
+      ],
+      "median_build_seconds": 262.32996477902634,
+      "runs": [
+        {
+          "build_seconds": 277.6221175309911,
+          "coverage": "partial",
+          "database_bytes": 2075586560,
+          "diagnostic_counts": {
+            "anonymous_parameter": 90,
+            "coverage_limitation": 109,
+            "proof_def_location_unavailable": 11,
+            "unresolved_reference": 9043
+          },
+          "elapsed_seconds": 287.49862710299203,
+          "errors": [],
+          "failed_queries": 0,
+          "failed_query_ids": [],
+          "oracle": {
+            "synchronization-Admission": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "synchronization-AdmissionCapacity": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "synchronization-AdmissionCapacityProof": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "synchronization-AdmissionCapacityScenario": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            }
+          },
+          "peak_rss_bytes": 2107678720,
+          "query_count": 100,
+          "query_p95_seconds": 0.09357076900778338,
+          "roots": 90,
+          "run_id": "synchronization-1",
+          "status": "ok",
+          "unavailable_roots": [],
+          "workers": 4
+        },
+        {
+          "build_seconds": 262.32996477902634,
+          "coverage": "partial",
+          "database_bytes": 2071736320,
+          "diagnostic_counts": {
+            "anonymous_parameter": 90,
+            "coverage_limitation": 109,
+            "proof_def_location_unavailable": 11,
+            "unresolved_reference": 9043
+          },
+          "elapsed_seconds": 270.57713508300367,
+          "errors": [],
+          "failed_queries": 0,
+          "failed_query_ids": [],
+          "oracle": {
+            "synchronization-Admission": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "synchronization-AdmissionCapacity": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "synchronization-AdmissionCapacityProof": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "synchronization-AdmissionCapacityScenario": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            }
+          },
+          "peak_rss_bytes": 2441191424,
+          "query_count": 100,
+          "query_p95_seconds": 0.08204271300928667,
+          "roots": 90,
+          "run_id": "synchronization-2",
+          "status": "ok",
+          "unavailable_roots": [],
+          "workers": 4
+        },
+        {
+          "build_seconds": 255.6477514040016,
+          "coverage": "partial",
+          "database_bytes": 2077540352,
+          "diagnostic_counts": {
+            "anonymous_parameter": 90,
+            "coverage_limitation": 109,
+            "proof_def_location_unavailable": 11,
+            "unresolved_reference": 9043
+          },
+          "elapsed_seconds": 264.9741303359915,
+          "errors": [],
+          "failed_queries": 0,
+          "failed_query_ids": [],
+          "oracle": {
+            "synchronization-Admission": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "synchronization-AdmissionCapacity": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "synchronization-AdmissionCapacityProof": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "synchronization-AdmissionCapacityScenario": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            }
+          },
+          "peak_rss_bytes": 2349256704,
+          "query_count": 100,
+          "query_p95_seconds": 0.09245580600691028,
+          "roots": 90,
+          "run_id": "synchronization-3",
+          "status": "ok",
+          "unavailable_roots": [],
+          "workers": 4
+        }
+      ]
+    }
+  }
+}
