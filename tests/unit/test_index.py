@@ -301,3 +301,45 @@ def test_parallel_failure_publishes_nothing(setup):
     with pytest.raises(KeyError):
         store.read_batches(snapshot.id)
     assert not list(store.state_dir.glob("stage-*"))
+
+
+def test_refresh_loads_only_reused_batches(setup, monkeypatch):
+    config, _analyzer, store, index = setup
+    first = index.refresh(config)
+    reads = []
+    original = store.read_batch
+
+    def read(snapshot_id, context_id):
+        reads.append((snapshot_id, context_id))
+        return original(snapshot_id, context_id)
+
+    monkeypatch.setattr(store, "read_batch", read)
+    monkeypatch.setattr(store, "read_generation", lambda *_: pytest.fail("Bulk graph read during refresh"))
+    assert index.refresh(config) == first
+    assert reads == []
+    (config.root / "lib/B.tla").write_text("new input")
+    second = index.refresh(config)
+    independent = next(c for c in discover(config) if c.root_module == "src/Independent.tla")
+    assert reads == [(first.id, independent.id)]
+    assert second.id != first.id
+    assert len(store.read_batches(second.id)) == 2
+
+
+def test_oom_retries_once_and_keeps_other_failures(setup):
+    config, _analyzer, store, _ = setup
+    retry = Analyzer()
+
+    class Failing(Analyzer):
+        def analyse(self, context, snapshot):
+            code = "oom" if context.root_module == "src/A.tla" else "timeout"
+            return AnalysisBatch(context.id, snapshot.id, diagnostics=(Diagnostic(code, "error", code),))
+
+    index = SemanticIndex(Failing(), store, oom_retry=retry)
+    events = []
+    snapshot = index.refresh(config, progress=lambda *event: events.append(event))
+    assert retry.calls == ["src/A.tla"]
+    assert [message for message, _, _ in events if message.startswith("Retrying")] == ["Retrying OOM src/A.tla"]
+    batches = store.read_batches(snapshot.id)
+    assert sorted(batch.completeness for batch in batches) == ["complete", "unavailable"]
+    assert [d.code for batch in batches for d in batch.diagnostics] == ["timeout"]
+    assert snapshot.completeness == "partial"

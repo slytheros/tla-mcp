@@ -25,6 +25,7 @@ from tla_mcp.domain import (
     Symbol,
     WorkspaceConfig,
 )
+from tla_mcp.index import CacheEntry
 from tla_mcp.workspace import capture_workspace, discover, workspace_identity
 
 _SCHEMA_VERSION = 1
@@ -105,6 +106,14 @@ CREATE TABLE IF NOT EXISTS edges (
 );
 CREATE INDEX IF NOT EXISTS edges_source ON edges(snapshot_id, context_id, source_id);
 CREATE INDEX IF NOT EXISTS edges_target ON edges(snapshot_id, context_id, target_id);
+CREATE TABLE IF NOT EXISTS instances (
+    snapshot_id TEXT NOT NULL,
+    context_id TEXT NOT NULL,
+    ordinal INTEGER NOT NULL,
+    payload TEXT NOT NULL,
+    PRIMARY KEY (snapshot_id, context_id, ordinal),
+    FOREIGN KEY (snapshot_id, context_id) REFERENCES contexts(snapshot_id, context_id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS diagnostics (
     snapshot_id TEXT NOT NULL,
     context_id TEXT NOT NULL,
@@ -194,9 +203,22 @@ class SQLiteStore:
             return self._open_snapshot(db, workspace_id, snapshot_id)
 
     @staticmethod
+    def _decode_batch(db: sqlite3.Connection, payload: str) -> AnalysisBatch:
+        metadata = json.loads(payload)
+        # Older databases store the entire graph in the context payload.
+        if "symbols" in metadata:
+            return AnalysisBatch.from_dict(metadata)
+        key = (metadata["snapshot_id"], metadata["context_id"])
+        for table in ("symbols", "edges", "instances", "diagnostics"):
+            order = "rowid" if table == "symbols" else "ordinal"
+            rows = db.execute(f"SELECT payload FROM {table} WHERE snapshot_id=? AND context_id=? ORDER BY {order}", key)
+            metadata[table] = [json.loads(row[0]) for row in rows]
+        return AnalysisBatch.from_dict(metadata)
+
+    @staticmethod
     def _read_batches(db: sqlite3.Connection, snapshot_id: str) -> tuple[AnalysisBatch, ...]:
         rows = db.execute("SELECT batch FROM contexts WHERE snapshot_id=? ORDER BY context_id", (snapshot_id,))
-        return tuple(AnalysisBatch.from_dict(json.loads(row[0])) for row in rows)
+        return tuple(SQLiteStore._decode_batch(db, row[0]) for row in rows)
 
     def read_batches(self, snapshot_id: str) -> tuple[AnalysisBatch, ...]:
         with self._connect() as db:
@@ -204,6 +226,32 @@ class SQLiteStore:
             if db.execute("SELECT 1 FROM snapshots WHERE id=?", (snapshot_id,)).fetchone() is None:
                 raise KeyError(snapshot_id)
             return self._read_batches(db, snapshot_id)
+
+    def read_cache(self, workspace_id: str) -> tuple[Snapshot, dict[str, CacheEntry]]:
+        """Read only closure metadata to decide reuse, without loading all graph payloads."""
+        with self._connect() as db:
+            db.execute("BEGIN")
+            snapshot = self._open_snapshot(db, workspace_id, None)
+            inputs = {key: [] for key, in db.execute(
+                "SELECT context_id FROM contexts WHERE snapshot_id=?", (snapshot.id,))}
+            digests = dict(snapshot.source_digests)
+            for key, path in db.execute(
+                "SELECT context_id, path FROM context_inputs WHERE snapshot_id=? ORDER BY context_id, path",
+                (snapshot.id,),
+            ):
+                inputs[key].append((path, digests[path]))
+            entries = {key: CacheEntry(Completeness(value), tuple(inputs[key])) for key, value in db.execute(
+                "SELECT context_id, completeness FROM contexts WHERE snapshot_id=?", (snapshot.id,))}
+            return snapshot, entries
+
+    def read_batch(self, snapshot_id: str, context_id: str) -> AnalysisBatch:
+        with self._connect() as db:
+            db.execute("BEGIN")
+            row = db.execute("SELECT batch FROM contexts WHERE snapshot_id=? AND context_id=?",
+                             (snapshot_id, context_id)).fetchone()
+            if row is None:
+                raise KeyError((snapshot_id, context_id))
+            return self._decode_batch(db, row[0])
 
     def read_generation(
         self, workspace_id: str, snapshot_id: str | None = None,
@@ -265,8 +313,14 @@ class SQLiteStore:
     def _insert_batch(db: sqlite3.Connection, batch: AnalysisBatch, context: ResolutionContext) -> None:
         key = (batch.snapshot_id, batch.context_id)
         paths = json.dumps([str(path) for path in context.ordered_library_paths])
+        # Millions of edges cannot fit in one SQLite TEXT value. Keep only the
+        # metadata and proof outlines here, and use the indexed rows for the graph.
+        metadata = {"snapshot_id": batch.snapshot_id, "context_id": batch.context_id,
+                    "input_digests": batch.input_digests, "completeness": batch.completeness, "proofs": batch.proofs}
         db.execute("INSERT INTO contexts VALUES (?, ?, ?, ?, ?, ?)",
-                   (*key, context.root_module, paths, batch.completeness, _encode(batch)))
+                   (*key, context.root_module, paths, batch.completeness, _encode(metadata)))
+        db.executemany("INSERT INTO instances VALUES (?, ?, ?, ?)",
+                       ((*key, i, _encode(instance)) for i, instance in enumerate(batch.instances)))
         db.executemany("INSERT INTO context_inputs VALUES (?, ?, ?)",
                        ((*key, path) for path, _ in batch.input_digests))
         db.executemany(
@@ -284,7 +338,7 @@ class SQLiteStore:
                         for i, d in enumerate(batch.diagnostics)))
 
 
-_TABLES = ("contexts", "context_inputs", "symbols", "edges", "diagnostics", "symbol_fts")
+_TABLES = ("contexts", "context_inputs", "symbols", "edges", "instances", "diagnostics", "symbol_fts")
 
 
 def _stage(path: Path, snapshot: Snapshot, contexts: dict, context: ResolutionContext, batch: AnalysisBatch) -> None:
@@ -350,6 +404,7 @@ class SnapshotPublication:
         snapshot = self.snapshot
         with self.store._connect() as db:
             db.execute("ATTACH DATABASE ? AS stage", (str(self.path),))
+            db.execute("PRAGMA main.cache_size=-262144")
             db.execute("BEGIN IMMEDIATE")
             try:
                 staged = {key: Completeness(value) for key, value in db.execute(

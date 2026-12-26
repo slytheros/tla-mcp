@@ -383,3 +383,28 @@ def test_complete_graph_cannot_omit_its_root_input(setup):
         store.replace_snapshot(snapshot, (replace(batch, input_digests=()),))
     with pytest.raises(KeyError):
         store.open_snapshot(snapshot.workspace_id)
+
+
+def test_large_batch_persistence_uses_individual_rows(setup):
+    _config, store, generation = setup
+    snapshot, batches = generation()
+    original = batches[0]
+    batch = replace(original, edges=original.edges * 500)
+    store.replace_snapshot(snapshot, (batch,))
+    with sqlite3.connect(store.path) as db:
+        assert db.execute("SELECT length(batch) FROM contexts").fetchone()[0] < 2048
+    assert store.read_batches(snapshot.id) == (batch,)
+    assert store.read_batch(snapshot.id, batch.context_id) == batch
+
+
+def test_legacy_batch_payload_still_reads(setup):
+    import json
+    from dataclasses import asdict
+
+    _config, store, generation = setup
+    snapshot, batches = generation()
+    store.replace_snapshot(snapshot, batches)
+    with sqlite3.connect(store.path) as db:
+        db.execute("UPDATE contexts SET batch=?", (json.dumps(asdict(batches[0])),))
+    assert store.read_batches(snapshot.id) == batches
+    assert store.read_batch(snapshot.id, batches[0].context_id) == batches[0]

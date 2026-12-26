@@ -198,7 +198,8 @@ def test_snapshot_mismatch_and_disabled_frontend(config, monkeypatch):
     assert any(d.code == "snapshot_mismatch" for d in batch.diagnostics)
 
 
-def test_parallel_index_uses_only_boundary_workspace_captures(tmp_path, tools, monkeypatch):
+@pytest.mark.parametrize("processes", [False, True])
+def test_parallel_index_uses_only_boundary_workspace_captures(tmp_path, tools, monkeypatch, processes):
     (tmp_path / "A.tla").write_text("---- MODULE A ----\nValue == TRUE\n====\n")
     (tmp_path / "B.tla").write_text("---- MODULE B ----\nEXTENDS A\nUse == Value\n====\n")
     config = WorkspaceConfig(tmp_path, toolchain=tools, execution_limits=ExecutionLimits(enabled=True, max_workers=2))
@@ -215,7 +216,7 @@ def test_parallel_index_uses_only_boundary_workspace_captures(tmp_path, tools, m
     monkeypatch.setattr(sqlite_store, "capture_workspace", counted)
     monkeypatch.setattr(sany, "capture_workspace", lambda *_: pytest.fail("Unexpected per-module recapture"))
     store = sqlite_store.SQLiteStore(config)
-    published = index.SemanticIndex(adapter, store).refresh(config)
+    published = index.SemanticIndex(adapter, store, processes=processes).refresh(config)
     assert len(captures) == 2
     assert published == snapshot
     assert store.read_batches(published.id) == expected

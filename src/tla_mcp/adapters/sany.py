@@ -1107,9 +1107,13 @@ class _SnapshotInputMismatch(ValueError):
 class SanyAdapter:
     """Analyse a captured context with the explicitly approved SANY frontend."""
 
-    def __init__(self, config: WorkspaceConfig, *, max_body_references: int = DEFAULT_MAX_BODY_REFERENCES):
+    def __init__(self, config: WorkspaceConfig, *, max_body_references: int = DEFAULT_MAX_BODY_REFERENCES,
+                 heap_mib: int | None = None):
         self.config = validate_config(config)
         self.max_body_references = max_body_references
+        self.heap_mib = config.execution_limits.memory_mib if heap_mib is None else heap_mib
+        if not 0 < self.heap_mib <= config.execution_limits.memory_mib:
+            raise ValueError("SANY heap must be within the approved memory limit")
 
     def analyse(self, context: ResolutionContext, snapshot: Snapshot) -> AnalysisBatch:
         """Validate independently supplied inputs before running the frontend."""
@@ -1159,7 +1163,7 @@ class SanyAdapter:
                 root = work / Path(context.root_module).name
                 tc = Toolchain(
                     str(java), jar,
-                    java_opts=(f"-Xmx{config.execution_limits.memory_mib}m", f"-Djava.io.tmpdir={work}"),
+                    java_opts=(f"-Xmx{self.heap_mib}m", f"-Djava.io.tmpdir={work}"),
                     timeout_s=config.execution_limits.timeout_seconds,
                 )
                 env = {"LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}
@@ -1310,7 +1314,7 @@ def _build_batch(
             return ids[matches[0].uid]
         return None
     instances = []
-    instance_pairs = []
+    instances_by_span: dict[SourceSpan, list[tuple[str, str]]] = {}
     instance_members = set()
     symbols = []
     edges: set[Edge] = set()
@@ -1360,7 +1364,8 @@ def _build_batch(
             context_id=context.id, parent_id=parent, module_id=target,
             instance_path=(instance.name,) if instance.name else (),
         ))
-        instance_pairs.append((instance, iid))
+        if instance.span is not None:
+            instances_by_span.setdefault(instance.span, []).append((instance.name, iid))
         symbols.append(Symbol(
             uid=f"instance:{ordinal}", sid=iid, kind=SymbolKind.MODULE_INSTANCE,
             name=instance.name, module=instance.module, span=span, context_id=context.id,
@@ -1387,12 +1392,11 @@ def _build_batch(
         kind = symbol.kind
         if kind == SymbolKind.BOUND:
             kind = {2: SymbolKind.CONSTANT, 3: SymbolKind.VARIABLE}.get(symbol.kind_code, kind)
-        instance_id = next((
-            iid for instance, iid in instance_pairs
-            if symbol.span is not None and symbol.span == instance.span
-            and (not instance.name or (symbol.name.startswith(instance.name + "!") and symbol.name.count("!") == 1))
-            and kind in {SymbolKind.OPERATOR, SymbolKind.THEOREM, SymbolKind.ASSUMPTION}
-        ), None)
+        instance_id = None
+        if symbol.span is not None and kind in {SymbolKind.OPERATOR, SymbolKind.THEOREM, SymbolKind.ASSUMPTION}:
+            instance_id = next((iid for name, iid in instances_by_span.get(symbol.span, ())
+                                if not name or (symbol.name.startswith(name + "!") and symbol.name.count("!") == 1)),
+                               None)
         if kind in {SymbolKind.OPERATOR, SymbolKind.THEOREM, SymbolKind.ASSUMPTION} and "!" in symbol.name and not instance_id:
             diagnostics.append(Diagnostic(
                 DiagnosticCode.COVERAGE_LIMITATION, Severity.WARNING,

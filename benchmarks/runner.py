@@ -19,6 +19,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from statistics import median
 
+from tla_mcp.adapters.sany import SanyAdapter
 from tla_mcp.domain import ExecutionLimits
 from tla_mcp.main import WorkspaceService
 
@@ -186,7 +187,7 @@ def _worker(spec: dict) -> dict:
                 raise ValueError(f"Copied corpus input changed: {path}")
     config = suite_config(workspace, suite, state / "index", Path(spec["java"]), jar, library,
                           ExecutionLimits(True, spec["module_timeout"], 1 if edit else spec["workers"],
-                                          spec["java_heap_mib"]))
+                                          spec.get("retry_heap_mib") or spec["java_heap_mib"]))
     if spec.get("probe"):
         # A separate S04 measurement keeps the import closure but indexes only its oracle root.
         if edit or suite.name != "composition":
@@ -206,14 +207,21 @@ def _worker(spec: dict) -> dict:
         suite = replace(suite, roots=(path,))
     service = WorkspaceService(config)
     service.index.processes = spec.get("processes", False)
+    if spec.get("retry_heap_mib"):
+        service.index.oom_retry = service.index.analyzer
+        service.index.analyzer = SanyAdapter(config, heap_mib=spec["java_heap_mib"])
     started = time.monotonic()
 
+    retried = []
+
     def progress(message: str, completed: int, total: int) -> None:
+        if message.startswith("Retrying OOM "):
+            retried.append(message.removeprefix("Retrying OOM "))
         print(f"{time.monotonic() - started:.2f}s {completed}/{total} {message}", flush=True)
 
     status = service.refresh_index(progress=progress)
     build = time.monotonic() - started
-    result = {"build_seconds": build, "coverage": _diagnostics(status),
+    result = {"build_seconds": build, "coverage": _diagnostics(status), "oom_retries": retried,
               "database_bytes": sum(p.stat().st_size for p in service.store.state_dir.glob("*.sqlite3*")),
               "workspace_config": asdict(config), "run": spec}
     result["coverage"]["missing_roots"] = sorted(set(suite.roots) - result["coverage"]["contexts"].keys())
@@ -382,6 +390,7 @@ def _main() -> int:
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--processes", action="store_true", help="Use isolated Python analysis workers")
     parser.add_argument("--java-heap-mib", type=int, default=1024)
+    parser.add_argument("--retry-heap-mib", type=int, help="Retry failed Java heap allocations serially once")
     parser.add_argument("--module-timeout", type=int, default=120)
     parser.add_argument("--run-timeout", type=int, default=1200)
     args = parser.parse_args()
@@ -392,6 +401,8 @@ def _main() -> int:
         parser.error("Use an output directory outside the corpus checkout")
     if min(args.runs, args.workers, args.java_heap_mib, args.module_timeout, args.run_timeout) < 1:
         parser.error("Run counts, limits and worker counts must be positive")
+    if args.retry_heap_mib is not None and args.retry_heap_mib <= args.java_heap_mib:
+        parser.error("The retry heap must exceed the initial Java heap")
     manifest = prepare_corpus(root, revision)
     validate_tools(manifest, jar, tlaps)
     if len(set(args.suites)) != len(args.suites) or not set(args.suites) <= {s.name for s in manifest.suites}:
@@ -422,7 +433,7 @@ def _main() -> int:
     run_settings = {
         "revision": revision, "root": str(root), "java": str(java), "jar": str(jar), "tlaps": str(tlaps),
         "workers": args.workers, "java_heap_mib": args.java_heap_mib, "module_timeout": args.module_timeout,
-        "run_timeout": args.run_timeout, "processes": args.processes,
+        "run_timeout": args.run_timeout, "processes": args.processes, "retry_heap_mib": args.retry_heap_mib,
     }
     suite_workloads = () if args.incremental_only else args.suites
     for suite in suite_workloads:

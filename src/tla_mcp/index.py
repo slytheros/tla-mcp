@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from multiprocessing import get_context
 from typing import Protocol, runtime_checkable
 
@@ -39,12 +39,18 @@ class PreparedSemanticAnalyzer(Protocol):
         ...
 
 
+@dataclass(frozen=True, slots=True)
+class CacheEntry:
+    completeness: Completeness
+    input_digests: tuple[tuple[str, str], ...]
+
+
 class IndexStore(Protocol):
     def open_snapshot(self, workspace_id: str, snapshot_id: str | None = None) -> Snapshot: ...
 
-    def read_generation(
-        self, workspace_id: str, snapshot_id: str | None = None,
-    ) -> tuple[Snapshot, tuple[AnalysisBatch, ...]]: ...
+    def read_cache(self, workspace_id: str) -> tuple[Snapshot, dict[str, CacheEntry]]: ...
+
+    def read_batch(self, snapshot_id: str, context_id: str) -> AnalysisBatch: ...
 
     def advance_head(self, snapshot: Snapshot) -> None: ...
 
@@ -97,7 +103,7 @@ def _candidate_paths(config: WorkspaceConfig, context: ResolutionContext, snapsh
 
 
 def _can_reuse(
-    config: WorkspaceConfig, context: ResolutionContext, old: Snapshot, new: Snapshot, batch: AnalysisBatch,
+    config: WorkspaceConfig, context: ResolutionContext, old: Snapshot, new: Snapshot, batch: CacheEntry,
 ) -> bool:
     if batch.completeness == Completeness.UNAVAILABLE or old.toolchain_digest != new.toolchain_digest:
         return False
@@ -150,17 +156,24 @@ def _rebase(batch: AnalysisBatch, snapshot: Snapshot) -> AnalysisBatch:
     return replace(batch, snapshot_id=snapshot.id, symbols=symbols, edges=edges, instances=instances, proofs=proofs)
 
 
-def _analyse_and_stage(analyse: Callable, stage: Callable, context: ResolutionContext) -> None:
-    stage(context, analyse(context))
+def _analyse_and_stage(analyse: Callable, stage: Callable, context: ResolutionContext,
+                       retry_oom: bool = False) -> bool:
+    batch = analyse(context)
+    if retry_oom and any(d.code == "oom" for d in batch.diagnostics):
+        return False
+    stage(context, batch)
+    return True
 
 
 class SemanticIndex:
     """Coordinate discovery, semantic analysis and atomic index publication."""
 
-    def __init__(self, analyzer: SemanticAnalyzer, store: IndexStore, *, processes: bool = False):
+    def __init__(self, analyzer: SemanticAnalyzer, store: IndexStore, *, processes: bool = False,
+                 oom_retry: SemanticAnalyzer | None = None):
         self.analyzer = analyzer
         self.store = store
         self.processes = processes
+        self.oom_retry = oom_retry
 
     def refresh(self, workspace: WorkspaceConfig, *, progress: ProgressCallback | None = None) -> Snapshot:
         config = validate_config(workspace)
@@ -170,22 +183,21 @@ class SemanticIndex:
         if progress is not None:
             progress("Loading previous index", 0, 0)
         try:
-            previous, stored_batches = self.store.read_generation(snapshot.workspace_id)
+            previous, previous_batches = self.store.read_cache(snapshot.workspace_id)
         except KeyError:
-            previous, stored_batches = None, ()
-        previous_batches = {batch.context_id: batch for batch in stored_batches}
+            previous, previous_batches = None, {}
         total = len(contexts)
 
         # A single pass in discovery order both reports reuse and partitions the work.
         # Reused batches are restated from the previous generation rather than re-analysed.
-        reused: list[tuple[ResolutionContext, AnalysisBatch]] = []
+        reused: list[ResolutionContext] = []
         pending: list[ResolutionContext] = []
         for context in contexts:
             cached = previous_batches.get(context.id)
             if previous and cached and _can_reuse(config, context, previous, snapshot, cached):
                 if progress is not None:
                     progress(f"Reusing {context.root_module}", len(reused), total)
-                reused.append((context, _rebase(cached, snapshot)))
+                reused.append(context)
             else:
                 pending.append(context)
 
@@ -200,8 +212,11 @@ class SemanticIndex:
         # in-flight analyses instead of the size of the whole generation.
         publication = self.store.open_publication(snapshot, contexts)
         try:
-            for context, batch in reused:
-                publication.stage(context, batch)
+            if previous is not None:
+                for context in reused:
+                    batch = self.store.read_batch(previous.id, context.id)
+                    publication.stage(context, _rebase(batch, snapshot))
+                    del batch
 
             def default_analyse(context: ResolutionContext) -> AnalysisBatch:
                 return self.analyzer.analyse(context, snapshot)
@@ -211,14 +226,17 @@ class SemanticIndex:
                 if isinstance(self.analyzer, PreparedSemanticAnalyzer) else default_analyse
             )
 
+            retry = []
             completed = len(reused)
             workers = min(len(pending), config.execution_limits.max_workers)
             if workers <= 1:
                 for context in pending:
                     if progress is not None:
                         progress(f"Analysing {context.root_module}", completed, total)
-                    _analyse_and_stage(base_analyse, publication.stage, context)
-                    completed += 1
+                    if _analyse_and_stage(base_analyse, publication.stage, context, self.oom_retry is not None):
+                        completed += 1
+                    else:
+                        retry.append(context)
             else:
                 # A spawned worker can parse XML without contending for the parent's GIL.
                 # Only completion signals cross the process boundary.
@@ -229,17 +247,29 @@ class SemanticIndex:
                 try:
                     if progress is not None:
                         progress(f"Analysing with {workers} workers", completed, total)
-                    futures = {executor.submit(_analyse_and_stage, base_analyse, publication.stage, context): context
-                               for context in pending}
+                    futures = {executor.submit(_analyse_and_stage, base_analyse, publication.stage, context,
+                                               self.oom_retry is not None): context for context in pending}
                     for future in as_completed(futures):
                         context = futures[future]
-                        future.result()
+                        if not future.result():
+                            retry.append(context)
+                            continue
                         completed += 1
                         if progress is not None:
                             progress(f"Analysed {context.root_module}", completed, total)
                 finally:
                     executor.shutdown(wait=True, cancel_futures=True)
 
+            if retry and self.oom_retry is not None:
+                # Finish the regular pool before using the larger heap. Only one retry
+                # may run at a time, and its failure is staged like any other result.
+                for context in sorted(retry, key=lambda item: item.root_module):
+                    if progress is not None:
+                        progress(f"Retrying OOM {context.root_module}", completed, total)
+                    publication.stage(context, self.oom_retry.analyse(context, snapshot))
+                    completed += 1
+                    if progress is not None:
+                        progress(f"Analysed {context.root_module}", completed, total)
             if progress is not None:
                 progress("Publishing index", total, total)
             publication.publish()
