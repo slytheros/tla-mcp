@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Annotated
+from typing import Annotated, Literal
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -12,6 +12,7 @@ from tla_mcp.main import Response, WorkspaceService
 
 Limit = Annotated[int, Field(strict=True, ge=1, le=200)]
 Depth = Annotated[int, Field(strict=True, ge=1, le=8)]
+Budget = Annotated[int, Field(strict=True, ge=1)]
 
 
 def _invoke[**P](operation: Callable[P, Response], *args: P.args, **kwargs: P.kwargs) -> Response:
@@ -75,5 +76,28 @@ def create_server(service: WorkspaceService) -> MCPServer:
                     limit: Limit = 50, cursor: str | None = None) -> Response:
         """Rank indexed theorem candidates heuristically for a formula or search text."""
         return _invoke(service.find_lemmas, goal, snapshot_id, context_id, limit, cursor)
+
+    @server.tool()
+    def submit_verification(tool: Literal["tlc", "sany"], target: str, configuration: str | None = None,
+                            snapshot_id: str | None = None, timeout_seconds: Budget | None = None,
+                            memory_mib: Budget | None = None, workers: Budget = 1) -> Response:
+        """Queue a snapshot-bound check of a workspace .tla file. TLC requires a workspace .cfg file."""
+        return _invoke(service.submit_verification, tool, target, configuration, snapshot_id,
+                       timeout_seconds, memory_mib, workers)
+
+    @server.tool()
+    def get_job_status(job_id: str) -> Response:
+        """Inspect the job state and its terminal verification result."""
+        return _invoke(service.get_job_status, job_id)
+
+    @server.tool()
+    def cancel_job(job_id: str) -> Response:
+        """Cancel a pending verification or return its existing terminal result."""
+        return _invoke(service.cancel_job, job_id)
+
+    @server.tool()
+    def get_counterexample(job_id: str, limit: Limit = 50, cursor: str | None = None) -> Response:
+        """Read a page of the retained TLC counterexample in state order."""
+        return _invoke(service.get_counterexample, job_id, limit, cursor)
 
     return server

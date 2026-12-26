@@ -45,7 +45,8 @@ def test_stdio_cli_parity(launch):
             tools = {t.name: t for t in (await client.list_tools()).tools}
             assert set(tools) == {'workspace_status', 'refresh_index', 'search_symbols', 'get_definition',
                                   'get_references', 'get_dependencies', 'analyse_impact',
-                                  'get_proof_context', 'find_lemmas'}
+                                  'get_proof_context', 'find_lemmas', 'submit_verification', 'get_job_status',
+                                  'cancel_job', 'get_counterexample'}
             assert all('schema_version' in tool.output_schema['properties'] for tool in tools.values())
 
             async def call(name, arguments, command):
@@ -99,6 +100,41 @@ def test_stdio_cli_parity(launch):
         asyncio.run(exercise(log))
         log.seek(0)
         assert 'rejected arguments' in log.read()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux verification worker")
+def test_verification_stdio_and_cli_share_jobs(launch, tmp_path):
+    shutil.copytree(Path(__file__).parents[1] / "fixtures/verification", tmp_path, dirs_exist_ok=True)
+
+    async def exercise(log):
+        params = StdioServerParameters(command=sys.executable, args=[*launch, 'serve'])
+        async with Client(stdio_client(params, errlog=log), mode='legacy', read_timeout_seconds=30) as client:
+            async def call(name, **args):
+                response = await client.call_tool(name, args)
+                assert not response.is_error, response.content
+                return response.structured_content
+
+            async def wait_for(job_id):
+                async with asyncio.timeout(15):
+                    while True:
+                        status = await call('get_job_status', job_id=job_id)
+                        if status['items'][0]['result']:
+                            return status
+                        await asyncio.sleep(0.05)
+
+            result = await call('submit_verification', tool='tlc', target='Counter.tla', configuration='Fail.cfg')
+            job_id = result['items'][0]['job_id']
+            status = await wait_for(job_id)
+            assert status['items'][0]['result']['outcome'] == 'property_violated'
+            assert cli(launch, 'get-job-status', job_id) == status
+            assert await call('cancel_job', job_id=job_id) == cli(launch, 'cancel-job', job_id) == status
+            assert await call('get_counterexample', job_id=job_id) == cli(launch, 'get-counterexample', job_id)
+            result = cli(launch, 'submit-verification', 'sany', 'Tiny.tla')
+            status = await wait_for(result['items'][0]['job_id'])
+            assert status['items'][0]['result']['outcome'] == 'passed'
+
+    with TemporaryFile(mode='w+') as log:
+        asyncio.run(exercise(log))
 
 
 def test_cli_rejects_inaccessible_workspace_and_bounds(launch, tmp_path):

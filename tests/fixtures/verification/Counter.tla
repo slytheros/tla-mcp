@@ -1,0 +1,8 @@
+---- MODULE Counter ----
+EXTENDS Naturals
+VARIABLE x
+Init == x = 0
+Next == x' = (x + 1) % 4
+Bounded == x < 4
+Small == x < 2
+====

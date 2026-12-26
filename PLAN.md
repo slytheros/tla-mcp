@@ -337,10 +337,14 @@ Files: verification.py, adapters/process.py, adapters/tlc.py, adapters/artifacts
 
 Interfaces: submit(request: VerificationRequest) -> str; status(job_id: str) -> JobState; cancel(job_id: str) -> JobState; result(job_id: str) -> VerificationResult | None. Job states: queued, running, completed, failed, timed_out, cancelled. A terminal state is immutable; repeated cancellation is idempotent.
 
-- [ ] Tests: successful finite check produces passed; invariant violation produces property_violated with an available trace; invalid configuration, crash and timeout preserve distinct outcomes; cancel kills/reaps the process tree under the supported runner; duplicate cancellation is idempotent; queued cancellation prevents launch; concurrent jobs cannot overwrite artifacts; resource cap or unsupported enforcement is reported before execution.
-- [ ] Implement job supervisor, bounded queue, approved toolchain selection, snapshot-specific source staging, cancellation and artifact retention. Use a private per-job directory, controlled Java invocation and applicable resource limits. Classify TLC output using supported protocol/exit status and retain complete trace data if available.
-- [ ] Implement SANY parse verification with the same result contract. Add submit_verification, get_job_status, cancel_job and get_counterexample to CLI/MCP.
-- [ ] Run uv run --locked pytest tests/unit/test_verification.py tests/integration/test_process.py tests/integration/test_tlc.py -v. Gate: use SlytherOS tooling model-positive and model-false under its configured runner, preserving their distinct outcomes.
+- [x] Tests: successful finite check produces passed; invariant violation produces property_violated with an available trace; invalid configuration, crash and timeout preserve distinct outcomes; cancel kills/reaps the process tree under the supported runner; duplicate cancellation is idempotent; queued cancellation prevents launch; concurrent jobs cannot overwrite artifacts; resource cap or unsupported enforcement is reported before execution.
+- [x] Implement job supervisor, bounded queue, approved toolchain selection, snapshot-specific source staging, cancellation and artifact retention. Use a private per-job directory, controlled Java invocation and applicable resource limits. Classify TLC output using supported protocol/exit status and retain complete trace data if available.
+- [x] Implement SANY parse verification with the same result contract. Add submit_verification, get_job_status, cancel_job and get_counterexample to CLI/MCP.
+- [x] Run uv run --locked pytest tests/unit/test_verification.py tests/integration/test_process.py tests/integration/test_tlc.py -v. Gate: use SlytherOS tooling model-positive and model-false under its configured runner, preserving their distinct outcomes.
+
+Completed 26 December 2026. The [CLI and MCP guide](docs/mcp-tools.md#verification-jobs) covers the Linux runner, the shared SQLite job queue and the retained logs and traces. The local runner limits each JVM heap, enforces a wall time budget and reaps the tool process group. The 25 focused tests passed.
+
+The SlytherOS runner at `bcc5761c9ecbc2d6e77331b2d371c8dbe5b09465` rejected the published image's input identity. Its local build passed the image checks and both scoped controls. The new supervisor checked the captured inputs with tla2tools 1.7.4. It reported `passed` for model-positive (exit 0) and `property_violated` for model-false (exit 12, two states, `AlwaysZero`). The project reserves full acceptance for unscoped evidence.
 
 ### Task 9. TLAPS verification and obligation evidence (R3)
 

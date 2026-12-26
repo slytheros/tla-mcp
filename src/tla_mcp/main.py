@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
+from functools import cached_property
 from typing import Any
 
 from tla_mcp.adapters.sany import SanyAdapter
@@ -21,6 +22,7 @@ from tla_mcp.domain import (
 from tla_mcp.index import ProgressCallback, SemanticIndex
 from tla_mcp.proof_context import LemmaCandidate, ProofContextItem, ProofQueries
 from tla_mcp.queries import SemanticQueries
+from tla_mcp.verification import JobSupervisor, VerificationRequest
 from tla_mcp.workspace import capture_workspace
 
 
@@ -73,6 +75,43 @@ class WorkspaceService:
         self.index = SemanticIndex(SanyAdapter(self.config), self.store)
         self.queries = SemanticQueries(self.store)
         self.proofs = ProofQueries(self.store)
+
+    @cached_property
+    def jobs(self) -> JobSupervisor:
+        return JobSupervisor(self.config)
+
+    def submit_verification(self, tool: str, target: str, configuration: str | None = None,
+                            snapshot_id: str | None = None, timeout_seconds: int | None = None,
+                            memory_mib: int | None = None, workers: int = 1) -> Response:
+        self._check_config()
+        request = VerificationRequest(snapshot_id, tool, target, configuration, timeout_seconds, memory_mib, workers)
+        return self.get_job_status(self.jobs.submit(request))
+
+    def get_job_status(self, job_id: str) -> Response:
+        job = self.jobs.job(job_id)
+        response = self._response(self._current(), QueryPage(
+            job.request.snapshot_id, (), (), Completeness.COMPLETE if job.result else Completeness.PARTIAL))
+        response.items = [asdict(job)]
+        return response
+
+    def cancel_job(self, job_id: str) -> Response:
+        self.jobs.cancel(job_id)
+        return self.get_job_status(job_id)
+
+    def get_counterexample(self, job_id: str, limit: int = 50, cursor: str | None = None) -> Response:
+        response = self.get_job_status(job_id)
+        prefix = f"{job_id}.{response.snapshot_id}.{limit}"
+        offset = 0
+        if cursor is not None:
+            identity, _, position = cursor.rpartition(".")
+            if identity != prefix or not position.isascii() or not position.isdigit():
+                raise ValueError("Invalid counterexample cursor")
+            offset = int(position)
+        items, end = self.jobs.counterexample(job_id, offset, limit)
+        response.items = [{"job_id": job_id, **item} for item in items]
+        response.next_cursor = f"{prefix}.{end}" if end is not None else None
+        response.page_truncated = end is not None
+        return response
 
     def _check_config(self) -> None:
         if self.config_loader is not None and self.config_loader() != self.config:

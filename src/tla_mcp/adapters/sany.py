@@ -49,12 +49,12 @@ from bisect import bisect_right
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from functools import partial
-from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, NamedTuple
 
-from tla_mcp.config import contained_path, validate_config
+from tla_mcp.adapters.artifacts import SnapshotInputMismatch, StagedSource, stage_sources
+from tla_mcp.config import validate_config
 from tla_mcp.domain import (
     AnalysisBatch,
     AnalysisResult,
@@ -1082,13 +1082,6 @@ def walk_xml(
     return walker._build(standard_names=standard_names, xml_bytes=xml_bytes, parse_seconds=parse_seconds)
 
 @dataclass(frozen=True, slots=True)
-class _StagedSource:
-    path: str
-    file: Path
-    digest: str
-
-
-@dataclass(frozen=True, slots=True)
 class _Source:
     path: str
     text: str
@@ -1209,10 +1202,6 @@ def _def_span(source: _Source, definition: DefRef) -> SourceSpan | None:
     return SourceSpan(source.path, start_line, start_column, end_line, end_column + len(last[0]))
 
 
-class _SnapshotInputMismatch(ValueError):
-    """A staged source differs from the expected captured input."""
-
-
 class SanyAdapter:
     """Analyse a captured context with the explicitly approved SANY frontend."""
 
@@ -1243,7 +1232,7 @@ class SanyAdapter:
         return self._analyse(context, snapshot, validate=False)
 
     def _analyse(self, context: ResolutionContext, snapshot: Snapshot, *, validate: bool) -> AnalysisBatch:
-        candidates: dict[str, _StagedSource] = {}
+        candidates: dict[str, StagedSource] = {}
 
         def failure(code: str, message: str, completeness: Completeness = Completeness.UNAVAILABLE):
             return AnalysisBatch(
@@ -1268,7 +1257,7 @@ class SanyAdapter:
             config.state_dir.mkdir(parents=True, exist_ok=True)
             with TemporaryDirectory(prefix="sany-", dir=config.state_dir) as directory:
                 work = Path(directory)
-                candidates = self._stage(context, snapshot, work)
+                candidates = stage_sources(config, context, snapshot, work)
                 root = work / Path(context.root_module).name
                 tc = Toolchain(
                     str(java), jar,
@@ -1314,57 +1303,16 @@ class SanyAdapter:
                 ):
                     return failure(DiagnosticCode.FRONTEND_UNAVAILABLE, "Unrecognized or incomplete SANY graph")
                 return _build_batch(result, context, snapshot, candidates, jar)
-        except _SnapshotInputMismatch as exc:
+        except SnapshotInputMismatch as exc:
             return failure("snapshot_mismatch", str(exc))
         except (OSError, ValueError, KeyError, IndexError, xml.parsers.expat.ExpatError) as exc:
             return failure(DiagnosticCode.FRONTEND_UNAVAILABLE, str(exc))
-
-    def _stage(self, context: ResolutionContext, snapshot: Snapshot, work: Path) -> dict[str, _StagedSource]:
-        """Stage name resolution candidates in first-match order, verifying every byte."""
-        config = self.config
-        manifest = dict(snapshot.source_digests)
-        sources: dict[str, _StagedSource] = {}
-
-        def add(path: Path, logical: str, boundary: Path):
-            try:
-                approved = contained_path(path, boundary)
-                if not approved.is_file():
-                    raise ValueError(f"Expected regular module file: {path}")
-                contents = approved.read_bytes()
-            except (OSError, ValueError) as exc:
-                raise _SnapshotInputMismatch(f"Cannot read captured source {logical}: {exc}") from exc
-            digest = sha256(contents).hexdigest()
-            if manifest.get(logical) != digest:
-                raise _SnapshotInputMismatch(f"Source is missing from or changed since snapshot: {logical}")
-            staged = work / path.name
-            staged.write_bytes(contents)
-            sources[path.stem] = _StagedSource(logical, staged, digest)
-
-        root = config.root / context.root_module
-        add(root, context.root_module, config.root)
-        for library in context.ordered_library_paths:
-            internal = library.is_relative_to(config.root)
-            boundary = config.root if internal else library
-            directory = (library.relative_to(config.root).as_posix() if internal
-                         else f"library://{config.module_search_paths.index(library)}")
-            # Stage the captured candidates, so a concurrent deletion cannot
-            # silently alter the resolver's search order.
-            for logical in manifest:
-                parent, _, name = logical.rpartition("/")
-                if (parent or ".") != directory or not name.endswith(".tla"):
-                    continue
-                path = library / name
-                if path.stem in sources:
-                    continue
-                add(path, logical, boundary)
-        return sources
-
 
 def _build_batch(
     result: AnalysisResult,
     context: ResolutionContext,
     snapshot: Snapshot,
-    candidates: dict[str, _StagedSource],
+    candidates: dict[str, StagedSource],
     jar: Path,
 ) -> AnalysisBatch:
     """Convert frontend-local UIDs into a graph for this snapshot and context."""

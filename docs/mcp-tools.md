@@ -1,10 +1,10 @@
 # CLI and MCP tools
 
-The CLI and stdio MCP server use the same semantic index and query operations. Start each process with one approved workspace and its toolchain configuration. The server exposes nine tools and writes JSON-RPC messages to stdout. Logs use stderr.
+The CLI and stdio MCP server use the same semantic index, queries and verification jobs. Start each process with one approved workspace and its toolchain configuration. The server exposes thirteen tools and writes JSON-RPC messages to stdout. Logs use stderr.
 
 ## Launch configuration
 
-Install the locked Python environment with `uv sync --locked`. Use Java 17 and the pinned tla2tools 1.7.4 JAR for the reference toolchain. Pass absolute paths to the approved Java executable and JAR and explicitly enable SANY execution. Run the following commands in Bash from the repository root.
+Install the locked Python environment with `uv sync --locked`. Use Java 17 and the pinned tla2tools 1.7.4 JAR for the reference toolchain. Pass absolute paths to the approved Java executable and JAR and explicitly enable local execution. Run the following commands in Bash from the repository root.
 
 ```sh
 args=(--workspace /path/to/project --java /usr/bin/java \
@@ -113,4 +113,22 @@ The scores are summed. Formula normalization removes comments and whitespace, ex
 
 Results are ordered by descending score, then qualified name, context and symbol ID. Every candidate has `heuristic` provenance. Scores measure similarity. Applicability, visibility in a particular proof obligation and proof validity require further investigation.
 
-TLC/TLAPS jobs, obligation evidence and project verification integration are scheduled for R3. The pinned SlytherOS interaction smoke tests cover semantic navigation. Full product-suite and paired-agent benchmarking is planned for the R2 release.
+## Verification jobs
+
+The local Linux runner checks a workspace-relative `.tla` path with SANY or TLC. TLC also requires a workspace-relative `.cfg` path. Use the same launch arguments for submission and later commands. A job can run without a published index.
+
+```sh
+uv run --locked tla-mcp "${args[@]}" submit-verification sany Counter.tla
+uv run --locked tla-mcp "${args[@]}" submit-verification tlc Counter.tla --configuration Fail.cfg
+uv run --locked tla-mcp "${args[@]}" get-job-status "$job_id"
+uv run --locked tla-mcp "${args[@]}" get-counterexample "$job_id" --limit 50
+uv run --locked tla-mcp "${args[@]}" cancel-job "$job_id"
+```
+
+The MCP tools are `submit_verification`, `get_job_status`, `get_counterexample` and `cancel_job`. Submit with `tool`, `target` and, for TLC, `configuration`. The optional `snapshot_id` must match the current workspace. Omit it to select the current snapshot. The runner checks the snapshot again before staging and verifies each staged file against its captured digest.
+
+Read `items[0].job_id` from the submission response. The job record contains the request, state and result. The result is null while queued or running. A completed TLC job can report `passed` or `property_violated`. Check `result.outcome` for the verdict and `result.evidence` for the process exit code and trace length. Cancellation waits for cleanup and returns the existing state for terminal jobs.
+
+Use `job_id` with the other tools. To continue a trace, send `next_cursor` as `cursor` with the same limit. Pages default to 50 states and allow up to 200. Large states may have a truncated preview. The private job directory under the approved state directory retains the complete trace in `trace.jsonl` when available, along with process logs. Temporary source files and TLC working files are removed after execution.
+
+The runner reserves up to `max_workers` across active jobs and allows 32 waiting jobs by default. Requests can lower the approved timeout and JVM heap budget with `timeout_seconds` and `memory_mib` (CLI `--job-timeout-seconds` and `--job-memory-mib`). TLC accepts `workers` up to the approved maximum. The local runner enforces the Java heap limit, process timeout and process group cleanup. Projects requiring a total memory cap or filesystem and network isolation need a sandboxed project runner. Project acceptance and TLAPS proof evidence have separate policies.
