@@ -81,7 +81,7 @@ The first eight-worker XML run reached publication after 900.29 seconds. Its 41.
 
 `CompositionJointSafetyProof` failed with 4 GiB and exported 959,288,905 bytes at 8 GiB. That export contained 66,404 instance nodes. Matching declarations against every instance took 462.22 seconds for graph construction. Grouping the candidates by span reduced that phase to 56.80 seconds in a second profile. Both profiles produced 81,496 symbols, 4,064,825 edges and 2,913 diagnostics. These single-root timings are diagnostics and use separate runs.
 
-The complete graph exceeded SQLite’s single-string limit. The store now writes individual instances and reads the other graph records from the existing indexed tables. The context payload holds metadata and proof outlines. A test insertion of the large proof completed in 245.52 seconds and was rolled back. Existing full-payload databases remain readable.
+The complete graph exceeded SQLite’s single-string limit. Storing instances and other graph records in individual rows allowed a test insertion of the large proof to complete in 245.52 seconds. The insertion was rolled back. The current [compact schema](configuration.md#persistent-semantic-index) builds a separate index.
 
 The 8 GiB retry still exhausted the Java heap on `CompositionJointRecipientActivationProof`. At 16 GiB, the exporter produced 1,534,617,933 bytes. The Python graph contained 125,944 symbols and 6,670,372 edges. The profile took 145.63 seconds for XML parsing, 82.88 seconds for graph construction and 365.03 seconds for the test insertion. The 16 GiB setting is a JVM heap ceiling for one retry at a time. It can exceed the provisional 4 GiB process-tree target.
 

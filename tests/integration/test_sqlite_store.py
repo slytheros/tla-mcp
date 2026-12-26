@@ -1,8 +1,10 @@
+import json
 import os
 import shutil
 import sqlite3
 import subprocess
 import sys
+import zlib
 from dataclasses import replace
 from pathlib import Path
 from threading import Event, Thread
@@ -62,7 +64,8 @@ def test_roundtrip_and_indexes(setup):
         assert db.execute("PRAGMA journal_mode").fetchone() == ("wal",)
         assert db.execute("SELECT name FROM symbol_fts WHERE symbol_fts MATCH 'Foo'").fetchall() == [("Foo",)]
         assert db.execute("SELECT name FROM symbol_fts WHERE symbol_fts MATCH 'commentary'").fetchall() == [("Foo",)]
-        assert db.execute("SELECT COUNT(*) FROM edges WHERE target_id=?", (batches[0].symbols[1].id,)).fetchone() == (1,)
+        assert db.execute("SELECT COUNT(*) FROM edges JOIN symbols ON target_key=symbol_key WHERE id=?",
+                          (batches[0].symbols[1].id,)).fetchone() == (1,)
 
 
 def test_bulk_adjacency_indexes_rollback_and_scope(setup):
@@ -90,8 +93,8 @@ def test_bulk_adjacency_indexes_rollback_and_scope(setup):
         store.open_snapshot(snapshot.workspace_id)
     with store._connect() as db:
         assert db.execute("SELECT COUNT(*) FROM edges").fetchone() == (0,)
-        for name, column in (("edges_source", "source_id"), ("edges_target", "target_id")):
-            assert [row[2] for row in db.execute(f"PRAGMA index_info({name})")] == [column]
+        for name, column in (("edges_source", "source_key"), ("edges_target", "target_key")):
+            assert [row[2] for row in db.execute(f"PRAGMA index_info({name})")] == ["context_key", column]
 
     store.replace_snapshot(snapshot, batches)
     with store.open_query(snapshot.id) as reader:
@@ -177,8 +180,10 @@ def test_process_interruption_preserves_head(setup):
     (config.root / "A.tla").write_text("version 2")
     second, _ = generation()
     script = """
+import json
 import os
 import sys
+import zlib
 from pathlib import Path
 from tla_mcp.adapters.sqlite_store import SQLiteStore
 from tla_mcp.domain import AnalysisBatch, WorkspaceConfig
@@ -385,8 +390,10 @@ def test_publication_interruption_preserves_head(setup):
     (config.root / "A.tla").write_text("version 2")
     second, _ = generation()
     script = """
+import json
 import os
 import sys
+import zlib
 from pathlib import Path
 from tla_mcp.adapters.sqlite_store import SQLiteStore
 from tla_mcp.domain import AnalysisBatch, WorkspaceConfig
@@ -432,14 +439,39 @@ def test_large_batch_persistence_uses_individual_rows(setup):
     assert store.read_batch(snapshot.id, batch.context_id) == batch
 
 
-def test_legacy_batch_payload_still_reads(setup):
-    import json
-    from dataclasses import asdict
-
-    _config, store, generation = setup
-    snapshot, batches = generation()
-    store.replace_snapshot(snapshot, batches)
+def test_compact_storage_shares_text_and_compresses_metadata(setup):
+    config, store, generation = setup
+    snapshot, (batch,) = generation()
+    statement = "Repeated body " * 500
+    symbols = tuple(replace(s, statement=statement, comments="unique note") for s in batch.symbols)
+    batch = replace(batch, symbols=symbols)
+    store.replace_snapshot(snapshot, (batch,))
+    (config.root / "A.tla").write_text("version 2")
+    newer, _ = generation()
+    next_batch = replace(batch, snapshot_id=newer.id, input_digests=newer.source_digests)
+    store.replace_snapshot(newer, (next_batch,))
     with sqlite3.connect(store.path) as db:
-        db.execute("UPDATE contexts SET batch=?", (json.dumps(asdict(batches[0])),))
-    assert store.read_batches(snapshot.id) == batches
-    assert store.read_batch(snapshot.id, batches[0].context_id) == batches[0]
+        assert db.execute("SELECT count(*) FROM texts").fetchone() == (2,)
+        assert db.execute("SELECT count(DISTINCT statement_key) FROM symbols").fetchone() == (1,)
+        assert db.execute("SELECT count(*) FROM symbol_fts WHERE symbol_fts MATCH 'repeated'").fetchone() == (4,)
+        for payload, in db.execute("SELECT batch FROM contexts"):
+            metadata = json.loads(zlib.decompress(payload))
+            assert set(metadata) == {"proofs", "input_digests"}
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+    assert store.read_batches(snapshot.id) == (batch,)
+    assert store.read_batches(newer.id) == (next_batch,)
+
+
+def test_retry_replaces_fts_postings(setup):
+    _, store, generation = setup
+    snapshot, (batch,) = generation()
+    store.replace_snapshot(snapshot, (batch,))
+    updated = replace(batch, completeness=Completeness.COMPLETE,
+                      symbols=tuple(replace(s, comments="replacement") for s in batch.symbols))
+    store.replace_snapshot(snapshot, (updated,))
+    with store.open_query(snapshot.id) as reader:
+        assert reader.search("searchable", None, 10, 0) == ()
+        assert len(reader.search("replacement", None, 10, 0)) == 2
+    assert store.read_batches(snapshot.id) == (updated,)
+    with sqlite3.connect(store.path) as db:
+        assert db.execute("SELECT value FROM texts WHERE value='searchable commentary'").fetchone() is None

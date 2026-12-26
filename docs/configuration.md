@@ -118,10 +118,12 @@ snapshot = index.refresh(config)
 published, batches = store.read_generation(snapshot.workspace_id, snapshot.id)
 ```
 
-Each approved configuration has its own `index-<workspace-id>.sqlite3` database
+Each approved configuration has its own `index-v2-<workspace-id>.sqlite3` database
 under the designated state directory. SQLite uses WAL, foreign keys and a schema
 version check. The database retains previous snapshots. Pass an explicit
 snapshot ID to retrieve historical data or omit it to retrieve the published head.
+Schema version 2 starts a fresh database. Run `index` to populate it. Previous
+database files stay on disk and their historical snapshots are outside the new index.
 
 The index reuses a context's semantic batch when its resolved input hashes,
 context identity, toolchain identity and module candidate paths match. Changes
@@ -139,8 +141,11 @@ The benchmark can use spawned analysis processes with `--processes`. For
 programmatic use, pass `processes=True` to `SemanticIndex` with the SANY
 adapter and SQLite store. Spawned workers require an importable entry point.
 
-The context payload stores metadata and proof outlines. The store reads graph
-records from their individual rows, with support for older full-batch payloads.
+The store compresses input digests and proof outlines per context. Edges use
+integer symbol keys, numeric source coordinates and a per-context dictionary
+for paths, kinds, provenance and other labels. The public IDs and edge order
+are preserved when reading a graph. Statements and comments share a text table
+across snapshots. FTS5 indexes the symbol view using those shared values.
 An unchanged refresh checks the cached input closures without loading the graph.
 A changed refresh loads each reused context separately to regenerate its IDs.
 

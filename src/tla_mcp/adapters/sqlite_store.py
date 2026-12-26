@@ -6,6 +6,7 @@ import json
 import re
 import sqlite3
 import tempfile
+import zlib
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import fields
@@ -19,21 +20,22 @@ from tla_mcp.domain import (
     Completeness,
     Diagnostic,
     Edge,
+    EdgeKind,
+    ModuleInstance,
     ProofOutline,
+    Provenance,
     ResolutionContext,
     Snapshot,
+    SourceSpan,
     Symbol,
     WorkspaceConfig,
 )
 from tla_mcp.index import CacheEntry
 from tla_mcp.workspace import capture_workspace, discover, workspace_identity
 
-_SCHEMA_VERSION = 1
-# Semantic IDs already incorporate the snapshot and context. Queries still
-# filter by both, including for callers that supply their own symbol IDs.
-_EDGE_INDEXES = {"edges_source": "source_id", "edges_target": "target_id"}
+_SCHEMA_VERSION = 2
+_EDGE_INDEXES = {"edges_source": "source_key", "edges_target": "target_key"}
 _SCHEMA = """
-CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS snapshots (
     id TEXT PRIMARY KEY,
     workspace_id TEXT NOT NULL,
@@ -51,81 +53,105 @@ CREATE TABLE IF NOT EXISTS files (
     digest TEXT NOT NULL,
     PRIMARY KEY (snapshot_id, path)
 );
+"""
+# The private staging database uses the same row layout. Only publication
+# needs secondary indexes, full-text indexing and foreign-key validation.
+_GRAPH_SCHEMA = """
 CREATE TABLE IF NOT EXISTS contexts (
+    context_key INTEGER PRIMARY KEY,
     snapshot_id TEXT NOT NULL REFERENCES snapshots(id) ON DELETE CASCADE,
     context_id TEXT NOT NULL,
     root_module TEXT NOT NULL,
     library_paths TEXT NOT NULL,
     completeness TEXT NOT NULL,
-    batch TEXT NOT NULL,
-    PRIMARY KEY (snapshot_id, context_id)
+    batch BLOB NOT NULL,
+    UNIQUE (snapshot_id, context_id)
 );
-CREATE INDEX IF NOT EXISTS contexts_root ON contexts(snapshot_id, root_module);
 CREATE TABLE IF NOT EXISTS context_inputs (
-    snapshot_id TEXT NOT NULL,
-    context_id TEXT NOT NULL,
+    context_key INTEGER NOT NULL REFERENCES contexts ON DELETE CASCADE,
     path TEXT NOT NULL,
-    PRIMARY KEY (snapshot_id, context_id, path),
-    FOREIGN KEY (snapshot_id, context_id) REFERENCES contexts(snapshot_id, context_id) ON DELETE CASCADE,
-    FOREIGN KEY (snapshot_id, path) REFERENCES files(snapshot_id, path)
+    PRIMARY KEY (context_key, path)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS texts (
+    text_key INTEGER PRIMARY KEY,
+    value TEXT NOT NULL UNIQUE
 );
-CREATE INDEX IF NOT EXISTS context_inputs_path ON context_inputs(snapshot_id, path);
 CREATE TABLE IF NOT EXISTS symbols (
-    snapshot_id TEXT NOT NULL,
-    context_id TEXT NOT NULL,
+    symbol_key INTEGER PRIMARY KEY,
+    context_key INTEGER NOT NULL REFERENCES contexts ON DELETE CASCADE,
     id TEXT NOT NULL,
     kind TEXT NOT NULL,
     name TEXT NOT NULL,
     qualified_name TEXT NOT NULL,
     module TEXT NOT NULL,
     path TEXT,
-    statement TEXT,
+    statement_key INTEGER REFERENCES texts,
+    comments_key INTEGER REFERENCES texts,
     payload TEXT NOT NULL,
-    PRIMARY KEY (snapshot_id, context_id, id),
-    FOREIGN KEY (snapshot_id, context_id) REFERENCES contexts(snapshot_id, context_id) ON DELETE CASCADE
+    UNIQUE (context_key, id),
+    UNIQUE (context_key, symbol_key)
 );
-CREATE INDEX IF NOT EXISTS symbols_name ON symbols(snapshot_id, name);
-CREATE INDEX IF NOT EXISTS symbols_id ON symbols(snapshot_id, id);
-CREATE INDEX IF NOT EXISTS symbols_qualified ON symbols(snapshot_id, qualified_name);
-CREATE INDEX IF NOT EXISTS symbols_module ON symbols(snapshot_id, module, path);
-CREATE VIRTUAL TABLE IF NOT EXISTS symbol_fts USING fts5(
-    snapshot_id UNINDEXED, context_id UNINDEXED, symbol_id UNINDEXED,
-    name, statement, comments
-);
+CREATE TABLE IF NOT EXISTS edge_terms (
+    context_key INTEGER NOT NULL REFERENCES contexts ON DELETE CASCADE,
+    term_key INTEGER NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY (context_key, term_key)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS edges (
-    snapshot_id TEXT NOT NULL,
-    context_id TEXT NOT NULL,
+    context_key INTEGER NOT NULL REFERENCES contexts ON DELETE CASCADE,
     ordinal INTEGER NOT NULL,
-    source_id TEXT NOT NULL,
-    target_id TEXT NOT NULL,
-    kind TEXT NOT NULL,
-    provenance TEXT NOT NULL,
-    payload TEXT NOT NULL,
-    PRIMARY KEY (snapshot_id, context_id, ordinal),
-    FOREIGN KEY (snapshot_id, context_id, source_id)
-        REFERENCES symbols(snapshot_id, context_id, id) ON DELETE CASCADE,
-    FOREIGN KEY (snapshot_id, context_id, target_id)
-        REFERENCES symbols(snapshot_id, context_id, id) ON DELETE CASCADE
-);
+    source_key INTEGER NOT NULL,
+    target_key INTEGER NOT NULL,
+    kind INTEGER NOT NULL,
+    provenance INTEGER NOT NULL,
+    detail INTEGER,
+    span_kind INTEGER,
+    path INTEGER,
+    start_line INTEGER,
+    start_column INTEGER,
+    end_line INTEGER,
+    end_column INTEGER,
+    PRIMARY KEY (context_key, ordinal),
+    FOREIGN KEY (context_key, source_key) REFERENCES symbols(context_key, symbol_key),
+    FOREIGN KEY (context_key, target_key) REFERENCES symbols(context_key, symbol_key)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS instances (
-    snapshot_id TEXT NOT NULL,
-    context_id TEXT NOT NULL,
+    context_key INTEGER NOT NULL REFERENCES contexts ON DELETE CASCADE,
     ordinal INTEGER NOT NULL,
     payload TEXT NOT NULL,
-    PRIMARY KEY (snapshot_id, context_id, ordinal),
-    FOREIGN KEY (snapshot_id, context_id) REFERENCES contexts(snapshot_id, context_id) ON DELETE CASCADE
-);
+    PRIMARY KEY (context_key, ordinal)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS diagnostics (
-    snapshot_id TEXT NOT NULL,
-    context_id TEXT NOT NULL,
+    context_key INTEGER NOT NULL REFERENCES contexts ON DELETE CASCADE,
     ordinal INTEGER NOT NULL,
-    code TEXT NOT NULL,
-    severity TEXT NOT NULL,
     payload TEXT NOT NULL,
-    PRIMARY KEY (snapshot_id, context_id, ordinal),
-    FOREIGN KEY (snapshot_id, context_id) REFERENCES contexts(snapshot_id, context_id) ON DELETE CASCADE
+    PRIMARY KEY (context_key, ordinal)
+) WITHOUT ROWID;
+"""
+_SEARCH_SCHEMA = """
+CREATE INDEX IF NOT EXISTS contexts_root ON contexts(snapshot_id, root_module);
+CREATE INDEX IF NOT EXISTS symbols_name ON symbols(context_key, name);
+CREATE INDEX IF NOT EXISTS symbols_qualified ON symbols(context_key, qualified_name);
+CREATE INDEX IF NOT EXISTS symbols_module ON symbols(context_key, module, path);
+CREATE VIEW IF NOT EXISTS symbol_data AS
+    SELECT s.*, c.snapshot_id, c.context_id, st.value AS statement, ct.value AS comments
+    FROM symbols s JOIN contexts c USING(context_key)
+    LEFT JOIN texts st ON st.text_key=s.statement_key
+    LEFT JOIN texts ct ON ct.text_key=s.comments_key;
+CREATE VIRTUAL TABLE IF NOT EXISTS symbol_fts USING fts5(
+    name, statement, comments, content='symbol_data', content_rowid='symbol_key'
 );
 """
+
+def _create_tables(db: sqlite3.Connection, schema: str) -> None:
+    for statement in schema.split(";"):
+        if statement.strip():
+            db.execute(statement)
+
+
+def _create_edge_indexes(db: sqlite3.Connection) -> None:
+    for name, column in _EDGE_INDEXES.items():
+        db.execute(f"CREATE INDEX IF NOT EXISTS {name} ON edges(context_key, {column})")
 
 
 def _fields(item):
@@ -137,6 +163,72 @@ def _encode(item) -> str:
     return json.dumps(item, default=_fields, separators=(",", ":"))
 
 
+def _symbol_payload(symbol: Symbol) -> str:
+    return _encode({
+        "uid": symbol.uid, "arity": symbol.arity, "level": symbol.level, "span": symbol.span,
+        "kind_code": symbol.kind_code, "instance_id": symbol.instance_id, "visibility": symbol.visibility,
+    })
+
+
+_SYMBOL_COLUMNS = "id, kind, name, module, context_id, statement, comments, payload"
+
+
+def _decode_symbol(row: tuple) -> Symbol:
+    identity, kind, name, module, context, statement, comments, payload = row
+    data = json.loads(payload)
+    data.update(sid=identity, kind=kind, name=name, module=module, context_id=context,
+                statement=statement, comments=comments)
+    return Symbol.from_dict(data)
+
+
+def _write_edges(db: sqlite3.Connection, context_key: int, ids: dict[str, int], edges: tuple[Edge, ...]) -> None:
+    # The dictionary belongs to this context, so stage keys survive publication unchanged.
+    terms: dict[str, int] = {}
+
+    def intern(value: str | None) -> int | None:
+        return None if value is None else terms.setdefault(value, len(terms) + 1)
+
+    def rows():
+        for ordinal, edge in enumerate(edges):
+            span = edge.span
+            location = (None, None, None, None, None)
+            if span is not None:
+                location = (intern(span.path), span.start_line, span.start_column, span.end_line, span.end_column)
+            yield (context_key, ordinal, ids[edge.source_id], ids[edge.target_id],
+                   intern(edge.kind), intern(edge.provenance), intern(edge.detail), intern(edge.span_kind), *location)
+
+    db.executemany("INSERT INTO edges VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", rows())
+    db.executemany("INSERT INTO edge_terms VALUES (?,?,?)",
+                   ((context_key, key, value) for value, key in terms.items()))
+
+
+def _edge_terms(db: sqlite3.Connection, context_key: int) -> dict[int, str]:
+    return dict(db.execute("SELECT term_key, value FROM edge_terms WHERE context_key=?", (context_key,)))
+
+
+def _read_edges(db: sqlite3.Connection, context_key: int, terms: dict[int, str], *,
+                endpoint: str | None = None, symbol_id: str | None = None) -> Iterator[Edge]:
+    where = ""
+    params = (context_key,)
+    if endpoint:
+        # Force the adjacency index even when the ordinal order makes a scan look cheap.
+        where = f"""AND e.{endpoint}_key=(SELECT symbol_key FROM symbols WHERE context_key=? AND id=?)"""
+        params += (context_key, symbol_id)
+    index = f"INDEXED BY edges_{endpoint}" if endpoint else ""
+    rows = db.execute(f"""
+        SELECT source.id, target.id, e.kind, e.provenance, e.detail, e.span_kind, e.path,
+               e.start_line, e.start_column, e.end_line, e.end_column
+        FROM edges e {index}
+        JOIN symbols source ON source.symbol_key=e.source_key
+        JOIN symbols target ON target.symbol_key=e.target_key
+        WHERE e.context_key=? {where} ORDER BY e.ordinal""", params)
+    for src, dst, kind, provenance, detail, span_kind, path, lb, cb, le, ce in rows:
+        span = SourceSpan(terms[path], lb, cb, le, ce) if path is not None else None
+        yield Edge(src, dst, EdgeKind(terms[kind]), Provenance(terms[provenance]), span,
+                   terms[detail] if detail is not None else None,
+                   terms[span_kind] if span_kind is not None else None)
+
+
 class SQLiteStore:
     """Store one approved workspace configuration in its designated state directory."""
 
@@ -145,7 +237,7 @@ class SQLiteStore:
         self.config = config
         self.workspace_id, self.config_digest = workspace_identity(config)
         self.state_dir = config.state_dir
-        self.path = self.state_dir / f"index-{self.workspace_id}.sqlite3"
+        self.path = self.state_dir / f"index-v{_SCHEMA_VERSION}-{self.workspace_id}.sqlite3"
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self._initialize()
 
@@ -171,11 +263,10 @@ class SQLiteStore:
                     raise ValueError(f"Unsupported index schema version: {versions}")
                 if not versions:
                     db.execute("INSERT INTO schema_version VALUES (?)", (_SCHEMA_VERSION,))
-                for statement in _SCHEMA.split(";"):
-                    if statement.strip():
-                        db.execute(statement)
-                for name, column in _EDGE_INDEXES.items():
-                    db.execute(f"CREATE INDEX IF NOT EXISTS {name} ON edges({column})")
+                _create_tables(db, _SCHEMA)
+                _create_tables(db, _GRAPH_SCHEMA)
+                _create_tables(db, _SEARCH_SCHEMA)
+                _create_edge_indexes(db)
                 db.commit()
             except BaseException:
                 db.rollback()
@@ -206,22 +297,27 @@ class SQLiteStore:
             return self._open_snapshot(db, workspace_id, snapshot_id)
 
     @staticmethod
-    def _decode_batch(db: sqlite3.Connection, payload: str) -> AnalysisBatch:
-        metadata = json.loads(payload)
-        # Older databases store the entire graph in the context payload.
-        if "symbols" in metadata:
-            return AnalysisBatch.from_dict(metadata)
-        key = (metadata["snapshot_id"], metadata["context_id"])
-        for table in ("symbols", "edges", "instances", "diagnostics"):
-            order = "rowid" if table == "symbols" else "ordinal"
-            rows = db.execute(f"SELECT payload FROM {table} WHERE snapshot_id=? AND context_id=? ORDER BY {order}", key)
-            metadata[table] = [json.loads(row[0]) for row in rows]
-        return AnalysisBatch.from_dict(metadata)
+    def _decode_batch(db: sqlite3.Connection, row: tuple) -> AnalysisBatch:
+        key, snapshot_id, context_id, completeness, payload = row
+        metadata = json.loads(zlib.decompress(payload))
+        symbols = db.execute(f"SELECT {_SYMBOL_COLUMNS} FROM symbol_data WHERE context_key=? ORDER BY symbol_key",
+                             (key,))
+        instances = db.execute("SELECT payload FROM instances WHERE context_key=? ORDER BY ordinal", (key,))
+        diagnostics = db.execute("SELECT payload FROM diagnostics WHERE context_key=? ORDER BY ordinal", (key,))
+        return AnalysisBatch(
+            context_id=context_id, snapshot_id=snapshot_id, completeness=Completeness(completeness),
+            input_digests=tuple(tuple(item) for item in metadata["input_digests"]),
+            proofs=tuple(ProofOutline.from_dict(proof) for proof in metadata["proofs"]),
+            symbols=tuple(map(_decode_symbol, symbols)), edges=tuple(_read_edges(db, key, _edge_terms(db, key))),
+            instances=tuple(ModuleInstance.from_dict(json.loads(value)) for value, in instances),
+            diagnostics=tuple(Diagnostic.from_dict(json.loads(value)) for value, in diagnostics),
+        )
 
     @staticmethod
     def _read_batches(db: sqlite3.Connection, snapshot_id: str) -> tuple[AnalysisBatch, ...]:
-        rows = db.execute("SELECT batch FROM contexts WHERE snapshot_id=? ORDER BY context_id", (snapshot_id,))
-        return tuple(SQLiteStore._decode_batch(db, row[0]) for row in rows)
+        rows = db.execute("""SELECT context_key,snapshot_id,context_id,completeness,batch
+                             FROM contexts WHERE snapshot_id=? ORDER BY context_id""", (snapshot_id,))
+        return tuple(SQLiteStore._decode_batch(db, row) for row in rows)
 
     def read_batches(self, snapshot_id: str) -> tuple[AnalysisBatch, ...]:
         with self._connect() as db:
@@ -239,7 +335,8 @@ class SQLiteStore:
                 "SELECT context_id FROM contexts WHERE snapshot_id=?", (snapshot.id,))}
             digests = dict(snapshot.source_digests)
             for key, path in db.execute(
-                "SELECT context_id, path FROM context_inputs WHERE snapshot_id=? ORDER BY context_id, path",
+                "SELECT context_id, path FROM context_inputs JOIN contexts USING(context_key) "
+            "WHERE snapshot_id=? ORDER BY context_id, path",
                 (snapshot.id,),
             ):
                 inputs[key].append((path, digests[path]))
@@ -250,11 +347,11 @@ class SQLiteStore:
     def read_batch(self, snapshot_id: str, context_id: str) -> AnalysisBatch:
         with self._connect() as db:
             db.execute("BEGIN")
-            row = db.execute("SELECT batch FROM contexts WHERE snapshot_id=? AND context_id=?",
+            row = db.execute("SELECT context_key,snapshot_id,context_id,completeness,batch FROM contexts WHERE snapshot_id=? AND context_id=?",
                              (snapshot_id, context_id)).fetchone()
             if row is None:
                 raise KeyError((snapshot_id, context_id))
-            return self._decode_batch(db, row[0])
+            return self._decode_batch(db, row)
 
     def read_generation(
         self, workspace_id: str, snapshot_id: str | None = None,
@@ -314,49 +411,91 @@ class SQLiteStore:
 
     @staticmethod
     def _insert_batch(db: sqlite3.Connection, batch: AnalysisBatch, context: ResolutionContext) -> None:
-        key = (batch.snapshot_id, batch.context_id)
-        paths = json.dumps([str(path) for path in context.ordered_library_paths])
-        # Millions of edges cannot fit in one SQLite TEXT value. Keep only the
-        # metadata and proof outlines here, and use the indexed rows for the graph.
-        metadata = {"snapshot_id": batch.snapshot_id, "context_id": batch.context_id,
-                    "input_digests": batch.input_digests, "completeness": batch.completeness, "proofs": batch.proofs}
-        db.execute("INSERT INTO contexts VALUES (?, ?, ?, ?, ?, ?)",
-                   (*key, context.root_module, paths, batch.completeness, _encode(metadata)))
-        db.executemany("INSERT INTO instances VALUES (?, ?, ?, ?)",
-                       ((*key, i, _encode(instance)) for i, instance in enumerate(batch.instances)))
-        db.executemany("INSERT INTO context_inputs VALUES (?, ?, ?)",
-                       ((*key, path) for path, _ in batch.input_digests))
-        db.executemany(
-            "INSERT INTO symbols VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            ((*key, s.id, s.kind, s.name, s.qualified_name, s.module, s.span.path if s.span else None,
-              s.statement, _encode(s)) for s in batch.symbols),
+        metadata = {"input_digests": batch.input_digests, "proofs": batch.proofs}
+        cursor = db.execute(
+            """INSERT INTO contexts(snapshot_id,context_id,root_module,library_paths,completeness,batch)
+               VALUES (?,?,?,?,?,?)""",
+            (batch.snapshot_id, batch.context_id, context.root_module,
+             _encode([str(path) for path in context.ordered_library_paths]), batch.completeness,
+             zlib.compress(_encode(metadata).encode(), level=1)),
         )
-        db.executemany("INSERT INTO symbol_fts VALUES (?, ?, ?, ?, ?, ?)",
-                       ((*key, s.id, s.name, s.statement, s.comments) for s in batch.symbols))
-        db.executemany("INSERT INTO edges VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                       ((*key, i, e.source_id, e.target_id, e.kind, e.provenance, _encode(e))
-                        for i, e in enumerate(batch.edges)))
-        db.executemany("INSERT INTO diagnostics VALUES (?, ?, ?, ?, ?, ?)",
-                       ((*key, i, d.code, d.severity, _encode(d))
-                        for i, d in enumerate(batch.diagnostics)))
+        key = cursor.lastrowid
+        db.executemany("INSERT INTO context_inputs VALUES (?,?)", ((key, path) for path, _ in batch.input_digests))
+        db.executemany("INSERT INTO instances VALUES (?,?,?)",
+                       ((key, i, _encode(instance)) for i, instance in enumerate(batch.instances)))
+        db.executemany("INSERT INTO diagnostics VALUES (?,?,?)",
+                       ((key, i, _encode(d)) for i, d in enumerate(batch.diagnostics)))
+
+        texts = {text for s in batch.symbols for text in (s.statement, s.comments) if text is not None}
+        db.executemany("INSERT OR IGNORE INTO texts(value) VALUES (?)", ((text,) for text in texts))
+        text_keys = {text: db.execute("SELECT text_key FROM texts WHERE value=?", (text,)).fetchone()[0]
+                     for text in texts}
+        # Workers hold the staging write lock while assigning the next contiguous range.
+        base = db.execute("SELECT COALESCE(MAX(symbol_key),0) FROM symbols").fetchone()[0]
+        ids = {s.id: i for i, s in enumerate(batch.symbols, base + 1)}
+        db.executemany("INSERT INTO symbols VALUES (?,?,?,?,?,?,?,?,?,?,?)", (
+            (ids[s.id], key, s.id, s.kind, s.name, s.qualified_name, s.module, s.span.path if s.span else None,
+             text_keys.get(s.statement), text_keys.get(s.comments), _symbol_payload(s))
+            for s in batch.symbols
+        ))
+        _write_edges(db, key, ids, batch.edges)
 
 
-_TABLES = ("contexts", "context_inputs", "symbols", "edges", "instances", "diagnostics", "symbol_fts")
+def _publish_rows(db: sqlite3.Connection, snapshot_id: str, winners: set[str], *, replacing: bool) -> None:
+    """Copy winning contexts using integer offsets for their private staging keys."""
+    db.execute("CREATE TEMP TABLE winners(context_key INTEGER PRIMARY KEY, context_id TEXT UNIQUE)")
+    db.executemany("INSERT INTO winners SELECT context_key, context_id FROM stage.contexts WHERE context_id=?",
+                   ((key,) for key in winners))
+    if replacing:
+        # Remove old FTS postings before the context cascade removes their source text.
+        db.execute("""INSERT INTO symbol_fts(symbol_fts,rowid,name,statement,comments)
+                      SELECT 'delete',symbol_key,name,statement,comments FROM symbol_data
+                      WHERE snapshot_id=? AND context_id IN (SELECT context_id FROM winners)""", (snapshot_id,))
+        db.execute("""DELETE FROM contexts WHERE snapshot_id=? AND context_id IN (SELECT context_id FROM winners)""",
+                   (snapshot_id,))
+    context_offset = db.execute("SELECT COALESCE(MAX(context_key),0) FROM contexts").fetchone()[0]
+    symbol_offset = db.execute("SELECT COALESCE(MAX(symbol_key),0) FROM symbols").fetchone()[0]
+    db.execute("""INSERT INTO contexts
+                  SELECT context_key+?,snapshot_id,context_id,root_module,library_paths,completeness,batch
+                  FROM stage.contexts JOIN winners USING(context_key,context_id)""", (context_offset,))
+    for table, columns in (("context_inputs", "path"), ("instances", "ordinal,payload"),
+                           ("diagnostics", "ordinal,payload"), ("edge_terms", "term_key,value")):
+        db.execute(f"""INSERT INTO main.{table} SELECT context_key+?,{columns}
+                       FROM stage.{table} JOIN winners USING(context_key)""", (context_offset,))
 
+    # Text keys are shared across generations, so map by value instead of offset.
+    db.execute("""INSERT OR IGNORE INTO texts(value) SELECT value FROM stage.texts
+                  WHERE text_key IN (SELECT statement_key FROM stage.symbols JOIN winners USING(context_key)
+                                     UNION SELECT comments_key FROM stage.symbols JOIN winners USING(context_key))""")
+    db.execute("CREATE TEMP TABLE text_map (old_key INTEGER PRIMARY KEY, new_key INTEGER NOT NULL)")
+    db.execute("""INSERT INTO text_map SELECT s.text_key, t.text_key FROM stage.texts s
+                  JOIN main.texts t USING(value)""")
+    db.execute("""INSERT INTO symbols
+                  SELECT symbol_key+?,context_key+?,id,kind,name,qualified_name,module,path,
+                         st.new_key,ct.new_key,payload
+                  FROM stage.symbols JOIN winners USING(context_key)
+                  LEFT JOIN text_map st ON st.old_key=statement_key
+                  LEFT JOIN text_map ct ON ct.old_key=comments_key""", (symbol_offset, context_offset))
+    db.execute("""INSERT INTO symbol_fts(rowid,name,statement,comments)
+                  SELECT symbol_key,name,statement,comments FROM symbol_data WHERE symbol_key>?""", (symbol_offset,))
 
-def _copy_edges(db: sqlite3.Connection, condition: str) -> None:
-    """Bulk-build adjacency indexes only when there are no historical edges to reindex."""
-    empty = db.execute("SELECT 1 FROM main.edges LIMIT 1").fetchone() is None
-    bulk = empty and db.execute("SELECT 1 FROM stage.edges LIMIT 1").fetchone() is not None
+    bulk = (db.execute("SELECT 1 FROM edges LIMIT 1").fetchone() is None
+            and db.execute("SELECT 1 FROM stage.edges LIMIT 1").fetchone() is not None)
     if bulk:
-        # SQLite sorts the keys once per index instead of updating two B-trees
-        # for every edge. Both DDL and the copy roll back with publication.
         for name in _EDGE_INDEXES:
             db.execute(f"DROP INDEX main.{name}")
-    db.execute("INSERT INTO main.edges SELECT * FROM stage.edges" + condition)
+    db.execute("""INSERT INTO edges
+                  SELECT context_key+?,ordinal,source_key+?,target_key+?,kind,provenance,detail,span_kind,path,
+                         start_line,start_column,end_line,end_column
+                  FROM stage.edges JOIN winners USING(context_key)""", (context_offset, symbol_offset, symbol_offset))
     if bulk:
-        for name, column in _EDGE_INDEXES.items():
-            db.execute(f"CREATE INDEX {name} ON edges({column})")
+        _create_edge_indexes(db)
+    if replacing:
+        # A retry may replace the last reference to a text. Historical snapshots
+        # and contexts that won the coverage comparison still own their text.
+        db.execute("""DELETE FROM texts WHERE text_key NOT IN (
+                      SELECT statement_key FROM symbols WHERE statement_key IS NOT NULL
+                      UNION SELECT comments_key FROM symbols WHERE comments_key IS NOT NULL)""")
 
 
 def _stage(path: Path, snapshot: Snapshot, contexts: dict, context: ResolutionContext, batch: AnalysisBatch) -> None:
@@ -380,6 +519,8 @@ def _stage(path: Path, snapshot: Snapshot, contexts: dict, context: ResolutionCo
         raise ValueError("Semantic edge has a missing endpoint")
     # Each worker has its own connection. A failed write aborts the entire private publication.
     with closing(sqlite3.connect(path, timeout=300)) as db:
+        # The stage has no snapshots table. The main transaction validates all foreign keys.
+        db.execute("PRAGMA foreign_keys=OFF")
         db.execute("PRAGMA journal_mode=OFF")
         db.execute("PRAGMA synchronous=OFF")
         db.execute("BEGIN IMMEDIATE")
@@ -400,13 +541,9 @@ class SnapshotPublication:
         self.contexts = {context.id: context for context in contexts}
         self._directory = tempfile.TemporaryDirectory(prefix="stage-", dir=store.state_dir)
         self.path = Path(self._directory.name) / "stage.sqlite3"
-        # Only the destination needs indexes, FTS and foreign-key checks. The sidecar
-        # contains no committed workspace state and can be discarded on interruption.
-        with store._connect() as db:
-            db.execute("ATTACH DATABASE ? AS stage", (str(self.path),))
-            db.execute("PRAGMA stage.journal_mode=OFF")
-            for table in _TABLES:
-                db.execute(f"CREATE TABLE stage.{table} AS SELECT * FROM main.{table} WHERE 0")
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("PRAGMA journal_mode=OFF")
+            _create_tables(db, _GRAPH_SCHEMA)
         self.stage = partial(_stage, self.path, snapshot, self.contexts)
 
     def __enter__(self) -> Self:
@@ -453,18 +590,7 @@ class SnapshotPublication:
                 db.executemany("INSERT OR IGNORE INTO files VALUES (?, ?, ?)",
                                ((snapshot.id, path, digest) for path, digest in snapshot.source_digests))
                 if winners:
-                    condition = ""
-                    if existing:
-                        db.execute("CREATE TEMP TABLE winners(context_id TEXT PRIMARY KEY)")
-                        db.executemany("INSERT INTO winners VALUES (?)", ((key,) for key in winners))
-                        condition = " WHERE context_id IN (SELECT context_id FROM winners)"
-                        for table in reversed(_TABLES):
-                            db.execute(f"DELETE FROM main.{table}" + condition + " AND snapshot_id=?", (snapshot.id,))
-                    for table in _TABLES:
-                        if table == "edges":
-                            _copy_edges(db, condition)
-                        else:
-                            db.execute(f"INSERT INTO main.{table} SELECT * FROM stage.{table}" + condition)
+                    _publish_rows(db, snapshot.id, winners, replacing=bool(existing))
                 if validate is not None:
                     validate()
                 self.store._publish_head(db, snapshot)
@@ -481,15 +607,18 @@ class SQLiteQueryReader:
         self.db = db
         self.snapshot_id = snapshot_id
         rows = tuple(db.execute(
-            "SELECT context_id, completeness, root_module FROM contexts WHERE snapshot_id=? ORDER BY context_id",
+            "SELECT context_id, completeness, root_module, context_key FROM contexts "
+            "WHERE snapshot_id=? ORDER BY context_id",
             (snapshot_id,),
         ))
-        self.contexts = tuple((key, Completeness(status)) for key, status, _ in rows)
-        self.context_modules = tuple((key, module) for key, _, module in rows)
+        self.contexts = tuple((cid, Completeness(status)) for cid, status, _, _ in rows)
+        self.context_modules = tuple((cid, module) for cid, _, module, _ in rows)
+        self._keys = {cid: key for cid, _, _, key in rows}
+        self._terms: dict[int, dict[int, str]] = {}
 
     def diagnostics(self, context_ids: tuple[str, ...]) -> tuple[Diagnostic, ...]:
         return tuple(Diagnostic.from_dict(json.loads(payload)) for (payload,) in self.db.execute(
-            "SELECT payload FROM diagnostics WHERE snapshot_id=? AND context_id IN ("
+            "SELECT payload FROM diagnostics JOIN contexts USING(context_key) WHERE snapshot_id=? AND context_id IN ("
             + ",".join("?" for _ in context_ids) + ") ORDER BY context_id, ordinal",
             (self.snapshot_id, *context_ids),
         ))
@@ -497,16 +626,16 @@ class SQLiteQueryReader:
     def lookup(self, selector: str, context_id: str | None) -> tuple[Symbol, ...]:
         scope = "snapshot_id=?" + (" AND context_id=?" if context_id is not None else "")
         params = (self.snapshot_id,) if context_id is None else (self.snapshot_id, context_id)
-        fields = [("id", "symbols_id")]
+        fields = ["id"]
         if "!" in selector:
-            fields.append(("qualified_name", "symbols_qualified"))
-        fields.append(("name", "symbols_name"))
-        for column, index in fields:
+            fields.append("qualified_name")
+        fields.append("name")
+        for column in fields:
             rows = self.db.execute(
-                f"SELECT payload FROM symbols INDEXED BY {index} WHERE {scope} AND {column}=?",
+                f"SELECT {_SYMBOL_COLUMNS} FROM symbol_data WHERE {scope} AND {column}=?",
                 (*params, selector),
             )
-            symbols = tuple(Symbol.from_dict(json.loads(payload)) for (payload,) in rows)
+            symbols = tuple(map(_decode_symbol, rows))
             if symbols:
                 return tuple(sorted(symbols, key=lambda s: (s.qualified_name, s.context_id, s.id)))
         return ()
@@ -518,61 +647,55 @@ class SQLiteQueryReader:
         match = ""
         params: list = [text, text, text, text, text, text, self.snapshot_id, context_id, context_id, text, text]
         if fts:
-            match = """ OR (context_id, id) IN (SELECT context_id, symbol_id FROM symbol_fts
-                                               WHERE symbol_fts MATCH ? AND snapshot_id=?)"""
-            params.extend((fts, self.snapshot_id))
+            match = """ OR symbol_key IN (SELECT rowid FROM symbol_fts WHERE symbol_fts MATCH ?)"""
+            params.append(fts)
         params.extend((limit, offset))
         rows = self.db.execute(
-            """SELECT payload, CASE
+            f"""SELECT {_SYMBOL_COLUMNS}, CASE
                     WHEN qualified_name=? THEN 0
                     WHEN name=? THEN 1
                     WHEN lower(qualified_name)=lower(?) THEN 2
                     WHEN lower(name)=lower(?) THEN 3
                     WHEN instr(lower(name), lower(?))=1 THEN 4
                     WHEN instr(lower(qualified_name), lower(?))>0 THEN 5 ELSE 6 END AS rank
-                FROM symbols WHERE snapshot_id=?"""
+                FROM symbol_data WHERE snapshot_id=?"""
             " AND (? IS NULL OR context_id=?) AND (instr(lower(name),lower(?))>0"
             " OR instr(lower(qualified_name),lower(?))>0" + match + ")"
             " ORDER BY rank, qualified_name, context_id, id LIMIT ? OFFSET ?", params,
         )
-        return tuple(Symbol.from_dict(json.loads(payload)) for payload, _ in rows)
+        return tuple(_decode_symbol(row[:-1]) for row in rows)
 
     def adjacent(self, context_id: str, symbol_id: str, direction: str) -> Iterator[Edge]:
-        column, index = ("source_id", "edges_source") if direction == "forward" else ("target_id", "edges_target")
-        # Explicitly select the adjacency index. Ordering by ordinal alone can
-        # otherwise cause SQLite to scan the entire context once per node.
-        rows = self.db.execute(
-            f"""SELECT payload FROM edges INDEXED BY {index}
-                WHERE snapshot_id=? AND context_id=? AND {column}=? ORDER BY ordinal""",
-            (self.snapshot_id, context_id, symbol_id),
-        )
-        for (payload,) in rows:
-            yield Edge.from_dict(json.loads(payload))
+        endpoint = "source" if direction == "forward" else "target"
+        key = self._keys[context_id]
+        if key not in self._terms:
+            self._terms[key] = _edge_terms(self.db, key)
+        yield from _read_edges(self.db, key, self._terms[key], endpoint=endpoint, symbol_id=symbol_id)
 
     def symbols(self, context_id: str, ids: set[str]) -> dict[str, Symbol]:
         rows = self.db.execute(
-            "SELECT id, payload FROM symbols WHERE snapshot_id=? AND context_id=? AND id IN ("
+            f"SELECT {_SYMBOL_COLUMNS} FROM symbol_data WHERE context_key=? AND id IN ("
             + ",".join("?" for _ in ids) + ")",
-            (self.snapshot_id, context_id, *ids),
+            (self._keys[context_id], *ids),
         )
-        return {identity: Symbol.from_dict(json.loads(payload)) for identity, payload in rows}
+        return {symbol.id: symbol for symbol in map(_decode_symbol, rows)}
 
     def proof_outlines(self, context_id: str) -> tuple[ProofOutline, ...]:
         row = self.db.execute(
             "SELECT batch FROM contexts WHERE snapshot_id=? AND context_id=?",
             (self.snapshot_id, context_id),
         ).fetchone()
-        return tuple(ProofOutline.from_dict(proof) for proof in json.loads(row[0])["proofs"])
+        return tuple(ProofOutline.from_dict(proof) for proof in json.loads(zlib.decompress(row[0]))["proofs"])
 
     def module_assumptions(self, symbol: Symbol) -> tuple[Symbol, ...]:
         if symbol.span is None:
             return ()
         rows = self.db.execute(
-            """SELECT payload FROM symbols WHERE snapshot_id=? AND context_id=?
+            f"""SELECT {_SYMBOL_COLUMNS} FROM symbol_data WHERE snapshot_id=? AND context_id=?
                AND module=? AND path=? AND kind='assumption' ORDER BY id""",
             (self.snapshot_id, symbol.context_id, symbol.module, symbol.span.path),
         )
-        assumptions = (Symbol.from_dict(json.loads(payload)) for (payload,) in rows)
+        assumptions = map(_decode_symbol, rows)
         return tuple(sorted((assumption for assumption in assumptions
                              if assumption.span and assumption.instance_id == symbol.instance_id
                              and (assumption.span.end_line, assumption.span.end_column)
@@ -586,21 +709,23 @@ class SQLiteQueryReader:
         if words:
             fts = " OR ".join(f'"{word}"' for word in words)
             matches = set(self.db.execute(
-                """SELECT context_id, symbol_id FROM symbol_fts
-                   WHERE symbol_fts MATCH ? AND snapshot_id=? AND (? IS NULL OR context_id=?)""",
+                """SELECT c.context_id, s.id FROM symbol_fts
+                   JOIN symbols s ON s.symbol_key=symbol_fts.rowid JOIN contexts c USING(context_key)
+                   WHERE symbol_fts MATCH ? AND c.snapshot_id=? AND (? IS NULL OR c.context_id=?)""",
                 (fts, self.snapshot_id, context_id, context_id),
             ))
         # The formula references in the semantic graph exclude proof citations
         # and expansions. Only declared operators count as exact-name matches.
         rows = self.db.execute(
-            """SELECT e.context_id, e.source_id, target.name
-               FROM edges e JOIN symbols source ON
-                   (source.snapshot_id,source.context_id,source.id)=(e.snapshot_id,e.context_id,e.source_id)
-               JOIN symbols target ON
-                   (target.snapshot_id,target.context_id,target.id)=(e.snapshot_id,e.context_id,e.target_id)
-               WHERE e.snapshot_id=? AND (? IS NULL OR e.context_id=?)
-                   AND source.kind='theorem' AND target.kind='operator' AND e.kind='references'
-                   AND json_extract(e.payload,'$.detail') IN ('reference','theorem_assumption','theorem_conclusion')""",
+            """SELECT c.context_id, source.id, target.name
+               FROM edges e JOIN contexts c USING(context_key)
+               JOIN symbols source ON source.symbol_key=e.source_key
+               JOIN symbols target ON target.symbol_key=e.target_key
+               JOIN edge_terms kind ON kind.context_key=e.context_key AND kind.term_key=e.kind
+               JOIN edge_terms detail ON detail.context_key=e.context_key AND detail.term_key=e.detail
+               WHERE c.snapshot_id=? AND (? IS NULL OR c.context_id=?)
+                   AND source.kind='theorem' AND target.kind='operator' AND kind.value='references'
+                   AND detail.value IN ('reference','theorem_assumption','theorem_conclusion')""",
             (self.snapshot_id, context_id, context_id),
         )
         operators: dict[tuple[str, str], set[str]] = {}
@@ -608,10 +733,11 @@ class SQLiteQueryReader:
             operators.setdefault((cid, identity), set()).add(name)
         # Include all theorems so formulas with only symbolic tokens or
         # alpha-renamed binders are considered even with no FTS word matches.
-        for cid, identity, payload in self.db.execute(
-            """SELECT context_id,id,payload FROM symbols WHERE snapshot_id=?
+        for row in self.db.execute(
+            f"""SELECT {_SYMBOL_COLUMNS} FROM symbol_data WHERE snapshot_id=?
                AND (? IS NULL OR context_id=?) AND kind='theorem'""",
             (self.snapshot_id, context_id, context_id),
         ):
-            key = (cid, identity)
-            yield Symbol.from_dict(json.loads(payload)), operators.get(key, set()), key in matches
+            symbol = _decode_symbol(row)
+            key = (symbol.context_id, symbol.id)
+            yield symbol, operators.get(key, set()), key in matches
