@@ -1,5 +1,52 @@
 {
   "corpus_sha256": "286e61fcdcfe58b308f34b16179c1be3d802f805e9e5b85cf436d44b0f941118",
+  "exploratory_xml_runs": [
+    {
+      "java_heap_mib": 1024,
+      "oom_roots": [
+        "CompositionChannelAcquireAtPreservationProof",
+        "CompositionJointExecutionInvariantProof",
+        "CompositionJointMutexWaitBindingProof",
+        "CompositionJointOccurrenceSafetyProof",
+        "CompositionJointPollWaitProof",
+        "CompositionJointRecipientActivationProof",
+        "CompositionJointRecipientBehaviorProof",
+        "CompositionJointRecordConsistencyProof",
+        "CompositionJointSafetyNextProof",
+        "CompositionJointSafetyProof",
+        "CompositionJointSynchronizationFootprintProof",
+        "CompositionJointSynchronizationProjectionProof",
+        "CompositionJointSynchronizationProof"
+      ],
+      "partial": 367,
+      "stage_gib": 41.36,
+      "stage_seconds": 900.29,
+      "status": "stopped_during_publication",
+      "unavailable": 13,
+      "workers": 8
+    },
+    {
+      "java_heap_mib": 1024,
+      "oom_roots": [
+        "CompositionJointRecipientActivationProof"
+      ],
+      "partial": 379,
+      "retry_heap_mib": 8192,
+      "stage_gib": 59.92,
+      "stage_seconds": 2443.99,
+      "status": "stopped_during_publication",
+      "unavailable": 1,
+      "workers": 8
+    },
+    {
+      "elapsed_seconds_at_last_progress": 420.03,
+      "java_heap_mib": 1024,
+      "retry_heap_mib": 16384,
+      "roots_reported": 152,
+      "status": "stopped_during_analysis",
+      "workers": 8
+    }
+  ],
   "host": {
     "java_sha256": "1eae9b87f97201ad572de780d47277d61f6cc8db1acd426e626a4e364667a094",
     "java_version": "openjdk version \"25.0.5.1\" 2026-11-17\nOpenJDK Runtime Environment (build 25.0.5.1+2-1-26.04.1-Ubuntu)\nOpenJDK 64-Bit Server VM (build 25.0.5.1+2-1-26.04.1-Ubuntu, mixed mode, sharing)",
@@ -214,6 +261,58 @@
         "oracle.json": "bf5ca189aab8cebe3fe1694bdbe791c4f4a609c7ac9dd1e935101fdcb7716715"
       }
     },
+    "composition-full": {
+      "affinity": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19
+      ],
+      "code_revision": "87ec887",
+      "host": {
+        "java_sha256": "1eae9b87f97201ad572de780d47277d61f6cc8db1acd426e626a4e364667a094",
+        "java_version": "openjdk version \"25.0.5.1\" 2026-11-17\nOpenJDK Runtime Environment (build 25.0.5.1+2-1-26.04.1-Ubuntu)\nOpenJDK 64-Bit Server VM (build 25.0.5.1+2-1-26.04.1-Ubuntu, mixed mode, sharing)",
+        "memory": "MemTotal:       32011680 kB",
+        "platform": "Linux-7.0.0-56-generic-x86_64-with-glibc2.43",
+        "python": "3.12.16 (main, Dec 11 2026, 14:14:00) [Clang 23.1.3 ]"
+      },
+      "instrument": {
+        "clock": "time.monotonic",
+        "p95": "nearest rank",
+        "rss": "Linux process group /proc stat",
+        "sample_seconds": 0.05
+      },
+      "java_heap_mib": 1024,
+      "module_timeout": 120,
+      "observed_utc": "2026-12-26",
+      "processes": true,
+      "retry_heap_mib": null,
+      "run_timeout": 2400,
+      "runner_sha256": "8ab9d9b9086aa1d4c2be53592b399f5a2990ff2dc2d74a7409076d7695c6da9a",
+      "sany_helper_sha256": "a17d2f669f3e1a0c17be3ec91948229f36d70ea36caf04ca7e2ae61591cbc510",
+      "source_sha256": "dbb583327895e69ad7ed7d9ae208b9b65f38d00ff8bd08194e6a62201e31b002",
+      "workers": 8,
+      "workload_sha256": {
+        "navigation.json": "e4599d29baf7f8f19ac75e31240f9d3b2b1ef66e1173d1deaa2b0e311890d96c",
+        "oracle.json": "d6ec84266a6c1ce327952e0481846113fae381ac1fc2d0ce2577882fed790db8"
+      }
+    },
     "edits": {
       "affinity": [
         16,
@@ -269,9 +368,69 @@
   },
   "jar_sha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88",
   "notes": {
-    "composition": "2 full-suite build attempts of 380 roots each reached the 2400 s run cap without completing; the third configured attempt was stopped after two consecutive timeouts. The composition-probe workload provides the reproducible single-root composition measurement."
+    "composition": "Original two 2400-second timeouts. The later full runs are recorded separately under composition-full.",
+    "composition-full": "Three new cold runs and 100-query sessions under the recorded settings. Partial contexts retain their diagnostics."
   },
   "observed_utc": "2026-12-24",
+  "profiles": {
+    "CompositionChannelEnterAtPreservationProof": {
+      "edges": 293092,
+      "graph_seconds": 11.43,
+      "insert_seconds": 13.19,
+      "sany_seconds": 11.65,
+      "symbols": 10841,
+      "xml_bytes": 145777421,
+      "xml_seconds": 15.67
+    },
+    "CompositionFaultRetirement-freshness": {
+      "capture_median_milliseconds": 431.63,
+      "condition": "Single indexed root, full composition source inventory, concurrent second cold run",
+      "inputs": 1203,
+      "query_median_milliseconds": 2.61,
+      "samples": 10
+    },
+    "CompositionJointRecipientActivationProof": {
+      "diagnostics": 3286,
+      "edges": 6670372,
+      "graph_seconds": 82.88,
+      "heap_mib": 16384,
+      "row_insert_seconds": 365.03,
+      "symbols": 125944,
+      "xml_bytes": 1534617933,
+      "xml_seconds": 145.63
+    },
+    "CompositionJointRecipientActivationProof-java": {
+      "diagnostics": 3280,
+      "edges": 122396,
+      "graph_bytes": 16205908,
+      "graph_seconds": 3.67,
+      "heap_mib": 1024,
+      "reader_seconds": 2.36,
+      "row_insert_seconds": 3.94,
+      "sany_seconds": 12.77,
+      "symbols": 15861
+    },
+    "CompositionJointRecipientActivationProof-unnamed-nodes": {
+      "diagnostics": 38,
+      "edges": 126328,
+      "graph_bytes": 16205908,
+      "heap_mib": 1024,
+      "symbols": 16407,
+      "unresolved_references": 0,
+      "unresolved_references_before": 3242
+    },
+    "CompositionJointSafetyProof": {
+      "diagnostics": 2913,
+      "edges": 4064825,
+      "graph_seconds_after": 56.8,
+      "graph_seconds_before": 462.22,
+      "heap_mib": 8192,
+      "instances": 66404,
+      "row_insert_seconds": 245.52,
+      "symbols": 81496,
+      "xml_bytes": 959288905
+    }
+  },
   "revision": "bcc5761c9ecbc2d6e77331b2d371c8dbe5b09465",
   "schema_version": 1,
   "tlaps_sha256": "9afe54984062748a0568966434cc0945d682f8cd89fdbc38f73b5579751b0c55",
@@ -486,6 +645,200 @@
           "status": "timeout",
           "workers": 4
         }
+      ]
+    },
+    "composition-full": {
+      "build_range_seconds": [
+        1105.4465306029997,
+        1106.9193193409992
+      ],
+      "median_build_seconds": 1106.247466281,
+      "runs": [
+        {
+          "analysis_seconds": 332.65,
+          "build_seconds": 1106.247466281,
+          "context_counts": {
+            "partial": 380
+          },
+          "coverage": "partial",
+          "database_bytes": 26534162432,
+          "diagnostic_counts": {
+            "coverage_limitation": 7520,
+            "proof_def_location_unavailable": 65,
+            "unresolved_reference": 160408
+          },
+          "elapsed_seconds": 1137.2456124589999,
+          "errors": [],
+          "failed_queries": 0,
+          "failed_query_ids": [],
+          "oom_retries": [],
+          "oracle": {
+            "S04-a": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "S04-b": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "S04-c": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "S04-negative": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 0
+            }
+          },
+          "passed": true,
+          "peak_rss_bytes": 4256088064,
+          "phase_peak_rss_bytes": {
+            "after_build": 412434432,
+            "build_and_setup": 4256088064
+          },
+          "publication_seconds": 772.4800000000001,
+          "query_count": 100,
+          "query_p95_seconds": 0.3031366010000056,
+          "roots": 380,
+          "run_id": "composition-1",
+          "status": "ok",
+          "unavailable_roots": [],
+          "used_helper": true,
+          "workers": 8
+        },
+        {
+          "analysis_seconds": 322.39,
+          "build_seconds": 1105.4465306029997,
+          "context_counts": {
+            "partial": 380
+          },
+          "coverage": "partial",
+          "database_bytes": 26538430464,
+          "diagnostic_counts": {
+            "coverage_limitation": 7520,
+            "proof_def_location_unavailable": 65,
+            "unresolved_reference": 160408
+          },
+          "elapsed_seconds": 1137.1424444899994,
+          "errors": [],
+          "failed_queries": 0,
+          "failed_query_ids": [],
+          "oom_retries": [],
+          "oracle": {
+            "S04-a": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "S04-b": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "S04-c": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "S04-negative": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 0
+            }
+          },
+          "passed": true,
+          "peak_rss_bytes": 4130070528,
+          "phase_peak_rss_bytes": {
+            "after_build": 412790784,
+            "build_and_setup": 4130070528
+          },
+          "publication_seconds": 781.62,
+          "query_count": 100,
+          "query_p95_seconds": 0.31051824599853717,
+          "roots": 380,
+          "run_id": "composition-2",
+          "status": "ok",
+          "unavailable_roots": [],
+          "used_helper": true,
+          "workers": 8
+        },
+        {
+          "analysis_seconds": 319.46,
+          "build_seconds": 1106.9193193409992,
+          "context_counts": {
+            "partial": 380
+          },
+          "coverage": "partial",
+          "database_bytes": 26552930304,
+          "diagnostic_counts": {
+            "coverage_limitation": 7520,
+            "proof_def_location_unavailable": 65,
+            "unresolved_reference": 160408
+          },
+          "elapsed_seconds": 1136.7736122499991,
+          "errors": [],
+          "failed_queries": 0,
+          "failed_query_ids": [],
+          "oom_retries": [],
+          "oracle": {
+            "S04-a": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "S04-b": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "S04-c": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 1
+            },
+            "S04-negative": {
+              "false_negatives": 0,
+              "false_positives": 0,
+              "passed": true,
+              "true_positives": 0
+            }
+          },
+          "passed": true,
+          "peak_rss_bytes": 4363005952,
+          "phase_peak_rss_bytes": {
+            "after_build": 418713600,
+            "build_and_setup": 4363005952
+          },
+          "publication_seconds": 786.1499999999999,
+          "query_count": 100,
+          "query_p95_seconds": 0.305970002000322,
+          "roots": 380,
+          "run_id": "composition-3",
+          "status": "ok",
+          "unavailable_roots": [],
+          "used_helper": true,
+          "workers": 8
+        }
+      ],
+      "warm_session_p95_seconds": [
+        0.3031366010000056,
+        0.31051824599853717,
+        0.305970002000322
       ]
     },
     "composition-probe": {

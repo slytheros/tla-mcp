@@ -325,7 +325,11 @@ The [benchmark guide](docs/benchmark.md) records replay inputs, coverage and hos
 
 The 26 December 2026 review corrected negative scoring for partial graphs and missing selectors, and retained failed incremental runs in the summary. All 15 benchmark tests passed on the pinned corpus. The regression suite passed 195 tests with three scratch-file skips. Ruff passed.
 
-- [ ] Complete the full composition measurement and its warm sessions. The two timeouts establish a performance failure but leave the full graph and its query latency unmeasured.
+- [x] Complete the full composition measurement and its warm sessions.
+
+Completed 26 December 2026. The direct SANY Java API helper indexed all 380 composition roots in three cold runs at commit `87ec887`. All 300 timed queries passed the S04 oracle. All contexts were partial. The median build took 1,106.25 seconds and the three warm p95 values were 303.1, 310.5 and 306.0 ms. Peak RSS reached 4.06 GiB. These host results exceeded the provisional time and memory targets. Publication accounted for 772–786 seconds per run. The [benchmark guide](docs/benchmark.md) and [measurements](benchmarks/slytheros/measurements.json) retain the original timeouts, replay settings and per-run findings.
+
+The follow-up fix in `c244ded` preserved citations from unnamed proof nodes and eliminated 3,242 unresolved references on the largest proof in a separate check. The full regression suite passed 245 tests with three scratch-file skips. Ruff passed. The paired agent pilot still requires an approved budget.
 
 ### Task 8. Job execution and TLC (R3)
 
