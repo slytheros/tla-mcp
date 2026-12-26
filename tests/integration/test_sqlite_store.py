@@ -65,6 +65,41 @@ def test_roundtrip_and_indexes(setup):
         assert db.execute("SELECT COUNT(*) FROM edges WHERE target_id=?", (batches[0].symbols[1].id,)).fetchone() == (1,)
 
 
+def test_bulk_adjacency_indexes_rollback_and_scope(setup):
+    config, store, _ = setup
+    (config.root / "B.tla").write_text("version 1")
+    contexts = discover(config)
+    snapshot = capture(config, contexts)
+    batches = tuple(
+        AnalysisBatch(
+            context.id, snapshot.id,
+            tuple(Symbol(uid, uid, SymbolKind.OPERATOR, uid, context.root_module, context_id=context.id)
+                  for uid in ("source", "target")),
+            (Edge("source", "target", EdgeKind.REFERENCES, detail=context.root_module),),
+            (), snapshot.source_digests, Completeness.COMPLETE,
+        )
+        for context in contexts
+    )
+
+    def fail():
+        raise RuntimeError("before head publication")
+
+    with pytest.raises(RuntimeError, match="before head publication"):
+        store.replace_snapshot(snapshot, batches, validate=fail)
+    with pytest.raises(KeyError):
+        store.open_snapshot(snapshot.workspace_id)
+    with store._connect() as db:
+        assert db.execute("SELECT COUNT(*) FROM edges").fetchone() == (0,)
+        for name, column in (("edges_source", "source_id"), ("edges_target", "target_id")):
+            assert [row[2] for row in db.execute(f"PRAGMA index_info({name})")] == [column]
+
+    store.replace_snapshot(snapshot, batches)
+    with store.open_query(snapshot.id) as reader:
+        for batch in batches:
+            assert tuple(reader.adjacent(batch.context_id, "source", "forward")) == batch.edges
+            assert tuple(reader.adjacent(batch.context_id, "target", "reverse")) == batch.edges
+
+
 def test_failed_publication_rolls_back(setup):
     config, store, generation = setup
     first, batches = generation()

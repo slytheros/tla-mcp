@@ -29,6 +29,9 @@ from tla_mcp.index import CacheEntry
 from tla_mcp.workspace import capture_workspace, discover, workspace_identity
 
 _SCHEMA_VERSION = 1
+# Semantic IDs already incorporate the snapshot and context. Queries still
+# filter by both, including for callers that supply their own symbol IDs.
+_EDGE_INDEXES = {"edges_source": "source_id", "edges_target": "target_id"}
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS snapshots (
@@ -104,8 +107,6 @@ CREATE TABLE IF NOT EXISTS edges (
     FOREIGN KEY (snapshot_id, context_id, target_id)
         REFERENCES symbols(snapshot_id, context_id, id) ON DELETE CASCADE
 );
-CREATE INDEX IF NOT EXISTS edges_source ON edges(snapshot_id, context_id, source_id);
-CREATE INDEX IF NOT EXISTS edges_target ON edges(snapshot_id, context_id, target_id);
 CREATE TABLE IF NOT EXISTS instances (
     snapshot_id TEXT NOT NULL,
     context_id TEXT NOT NULL,
@@ -173,6 +174,8 @@ class SQLiteStore:
                 for statement in _SCHEMA.split(";"):
                     if statement.strip():
                         db.execute(statement)
+                for name, column in _EDGE_INDEXES.items():
+                    db.execute(f"CREATE INDEX IF NOT EXISTS {name} ON edges({column})")
                 db.commit()
             except BaseException:
                 db.rollback()
@@ -341,6 +344,21 @@ class SQLiteStore:
 _TABLES = ("contexts", "context_inputs", "symbols", "edges", "instances", "diagnostics", "symbol_fts")
 
 
+def _copy_edges(db: sqlite3.Connection, condition: str) -> None:
+    """Bulk-build adjacency indexes only when there are no historical edges to reindex."""
+    empty = db.execute("SELECT 1 FROM main.edges LIMIT 1").fetchone() is None
+    bulk = empty and db.execute("SELECT 1 FROM stage.edges LIMIT 1").fetchone() is not None
+    if bulk:
+        # SQLite sorts the keys once per index instead of updating two B-trees
+        # for every edge. Both DDL and the copy roll back with publication.
+        for name in _EDGE_INDEXES:
+            db.execute(f"DROP INDEX main.{name}")
+    db.execute("INSERT INTO main.edges SELECT * FROM stage.edges" + condition)
+    if bulk:
+        for name, column in _EDGE_INDEXES.items():
+            db.execute(f"CREATE INDEX {name} ON edges({column})")
+
+
 def _stage(path: Path, snapshot: Snapshot, contexts: dict, context: ResolutionContext, batch: AnalysisBatch) -> None:
     if context != contexts.get(context.id) or batch.context_id != context.id or batch.snapshot_id != snapshot.id:
         raise ValueError("Analyzer returned a batch for a different context or snapshot")
@@ -443,7 +461,10 @@ class SnapshotPublication:
                         for table in reversed(_TABLES):
                             db.execute(f"DELETE FROM main.{table}" + condition + " AND snapshot_id=?", (snapshot.id,))
                     for table in _TABLES:
-                        db.execute(f"INSERT INTO main.{table} SELECT * FROM stage.{table}" + condition)
+                        if table == "edges":
+                            _copy_edges(db, condition)
+                        else:
+                            db.execute(f"INSERT INTO main.{table} SELECT * FROM stage.{table}" + condition)
                 if validate is not None:
                     validate()
                 self.store._publish_head(db, snapshot)
