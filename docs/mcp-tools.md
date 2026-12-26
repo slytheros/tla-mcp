@@ -96,7 +96,7 @@ The page's items contain a `role`, declaration `symbol`, `provenance`, optional 
 - `visible_hypothesis` lists preceding sibling steps within the enclosing scopes and preceding assumptions in the same source module. These are conservative source-level candidates.
 - `citation` and `definition_expansion` expose direct resolved semantic edges, including occurrence locations when available.
 
-Source excerpts come from the indexed generation. USE/HIDE, BY ONLY, proof rules, imported assumptions, substitutions and other implicit facts can change the actual obligation context. Every proof context page for a resolved proof target reports `obligation_hypotheses_unavailable`. Actual obligation hypotheses require a later TLAPM run.
+Source excerpts come from the indexed generation. USE/HIDE, BY ONLY, proof rules, imported assumptions, substitutions and other implicit facts can change the actual obligation context. Pass a TLAPM `job_id` to include the corresponding obligations. Without matching evidence, the page reports `obligation_hypotheses_unavailable`.
 
 ## Candidate lemma discovery
 
@@ -115,7 +115,7 @@ Results are ordered by descending score, then qualified name, context and symbol
 
 ## Verification jobs
 
-The local Linux runner checks a workspace-relative `.tla` path with SANY or TLC. TLC also requires a workspace-relative `.cfg` path. Use the same launch arguments for submission and later commands. A job can run without a published index.
+The local Linux runner checks a workspace-relative `.tla` path with SANY, TLC or TLAPM. TLC also requires a workspace-relative `.cfg` path. Use the same launch arguments for submission and later commands. Named proof selections require a published index for the current snapshot.
 
 ```sh
 uv run --locked tla-mcp "${args[@]}" submit-verification sany Counter.tla
@@ -125,10 +125,29 @@ uv run --locked tla-mcp "${args[@]}" get-counterexample "$job_id" --limit 50
 uv run --locked tla-mcp "${args[@]}" cancel-job "$job_id"
 ```
 
-The MCP tools are `submit_verification`, `get_job_status`, `get_counterexample` and `cancel_job`. Submit with `tool`, `target` and, for TLC, `configuration`. The optional `snapshot_id` must match the current workspace. Omit it to select the current snapshot. The runner checks the snapshot again before staging and verifies each staged file against its captured digest.
+The MCP tools are `submit_verification`, `get_job_status`, `get_counterexample`, `get_obligations` and `cancel_job`. Submit with `tool`, `target` and, for TLC, `configuration`. The optional `snapshot_id` must match the current workspace. Omit it to select the current snapshot. The runner checks the snapshot again before staging and verifies each staged file against its captured digest.
 
 Read `items[0].job_id` from the submission response. The job record contains the request, state and result. The result is null while queued or running. A completed TLC job can report `passed` or `property_violated`. Check `result.outcome` for the verdict and `result.evidence` for the process exit code and trace length. Cancellation waits for cleanup and returns the existing state for terminal jobs.
 
 Use `job_id` with the other tools. To continue a trace, send `next_cursor` as `cursor` with the same limit. Pages default to 50 states and allow up to 200. Large states may have a truncated preview. The private job directory under the approved state directory retains the complete trace in `trace.jsonl` when available, along with process logs. Temporary source files and TLC working files are removed after execution.
 
 The runner reserves up to `max_workers` across active jobs and allows 32 waiting jobs by default. Requests can lower the approved timeout and JVM heap budget with `timeout_seconds` and `memory_mib` (CLI `--job-timeout-seconds` and `--job-memory-mib`). TLC accepts `workers` up to the approved maximum. The local runner enforces the Java heap limit, process timeout and process group cleanup. Projects requiring a total memory cap or filesystem and network isolation need a sandboxed project runner. Project acceptance and TLAPS proof evidence have separate policies.
+
+### TLAPM proof jobs
+
+Add `--tlapm /absolute/path/to/tlapm` and `--enable-execution` to the trusted launch arguments. Approve an installation with its libraries and backends. The native runner uses one worker and a shared time budget for capability detection and proving. The JVM heap setting applies to Java only.
+
+```sh
+uv run --locked tla-mcp "${args[@]}" index
+uv run --locked tla-mcp "${args[@]}" submit-verification tlapm Example.tla --proof 'Example!Claim'
+uv run --locked tla-mcp "${args[@]}" get-obligations "$job_id" --limit 50
+uv run --locked tla-mcp "${args[@]}" proof-context 'Example!Claim' --job-id "$job_id"
+```
+
+For MCP, submit `tool="tlapm"` with the module path as `target` and an optional `proof`. Omit `proof` to check the module. Use a theorem or proof step name, qualified name or symbol ID to select a range. The runner resolves it in the target module's indexed context and rejects ambiguous names, imported declarations and ranges that share lines with another proof. A pass covers only the recorded selection. Imported proof obligations require separate jobs.
+
+The runner checks TLAPM's supported flags and requests Toolbox v1 output with obligation text, fresh checks and fingerprints when available. A pass requires strict mode, a nonempty inventory, a successful terminal result for every obligation and a matching completion summary. Missing, omitted and empty selections report `incomplete`. Inspect `result.evidence` for the selected lines, counts, strict mode and report completeness. Reports above 16 MiB return a tool error and retain their raw logs.
+
+`get_obligations` returns the original sequent and ordered backend attempts, including the printed hypotheses, method, reason, fingerprint and freshness. A failed attempt can precede a successful fallback. Use the same job and limit with `next_cursor` to continue. Large records return a preview marked `truncated`. The private job directory retains `stdout`, `stderr`, the capability probe logs and full records in `obligations.jsonl`.
+
+With `job_id`, proof context defaults to the job's snapshot. Matching `obligation` items identify the job, obligation and final attempt. Their hypotheses come from the actual TLAPM sequent. Source hypotheses retain their conservative provenance. An explicit snapshot must match the job.

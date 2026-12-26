@@ -1,0 +1,8 @@
+@!!BEGIN
+@!!type:obligationsnumber
+@!!count:0
+@!!END
+
+Omitted proof at File "OmittedProof.tla", line 3, characters 1-7
+[ERROR]: Proof incomplete in module "OmittedProof": 0 missing, 1 omitted proof step(s).
+[INFO]: All 0 obligation proved.

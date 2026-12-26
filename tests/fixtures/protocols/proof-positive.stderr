@@ -1,0 +1,94 @@
+@!!BEGIN
+@!!type:obligation
+@!!id:1
+@!!loc:4:1:4:3
+@!!status:to be proved
+@!!obl:ASSUME NEW CONSTANT P,
+       Identity ,
+       IsaMT("auto", 5)
+PROVE  P => P
+
+@!!END
+
+@!!BEGIN
+@!!type:obligation
+@!!id:2
+@!!loc:4:4:4:12
+@!!status:to be proved
+@!!obl:ASSUME NEW CONSTANT P
+PROVE  Identity
+
+@!!END
+
+@!!BEGIN
+@!!type:obligation
+@!!id:3
+@!!loc:4:14:4:30
+@!!status:to be proved
+@!!obl:ASSUME NEW CONSTANT P,
+       Identity
+PROVE  IsaMT("auto", 5)
+
+@!!END
+
+@!!BEGIN
+@!!type:obligationsnumber
+@!!count:3
+@!!END
+
+@!!BEGIN
+@!!type:obligation
+@!!id:1
+@!!loc:4:1:4:3
+@!!status:normalized
+@!!meth:time-limit: 5
+@!!obl:ASSUME NEW CONSTANT P,
+       P => P ,
+       TRUE
+PROVE  P => P
+
+@!!END
+
+@!!BEGIN
+@!!type:obligation
+@!!id:1
+@!!loc:4:1:4:3
+@!!status:proved
+@!!prover:isabelle
+@!!meth:auto; time-limit: 5; time-used: 0.1 (2%)
+@!!already:false
+@!!obl:
+ASSUME NEW CONSTANT P,
+       P => P ,
+       TRUE
+PROVE  P => P
+
+@!!END
+
+@!!BEGIN
+@!!type:obligation
+@!!id:2
+@!!loc:4:4:4:12
+@!!status:trivial
+@!!prover:tlapm
+@!!already:false
+@!!obl:ASSUME NEW CONSTANT P,
+       P => P
+PROVE  P => P
+
+@!!END
+
+@!!BEGIN
+@!!type:obligation
+@!!id:3
+@!!loc:4:14:4:30
+@!!status:trivial
+@!!prover:tlapm
+@!!already:false
+@!!obl:ASSUME NEW CONSTANT P,
+       P => P
+PROVE  TRUE
+
+@!!END
+
+[INFO]: All 3 obligations proved.

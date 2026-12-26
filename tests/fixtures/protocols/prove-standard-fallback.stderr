@@ -1,0 +1,103 @@
+@!!BEGIN
+@!!type:obligation
+@!!id:1
+@!!loc:6:1:6:3
+@!!status:to be proved
+@!!obl:ASSUME NEW CONSTANT P(_),
+       NEW CONSTANT Q(_),
+       TRUE
+PROVE  (\A x : P(x) <=> Q(x)) => (CHOOSE x : P(x)) = (CHOOSE x : Q(x))
+
+@!!END
+
+@!!BEGIN
+@!!type:obligation
+@!!id:2
+@!!loc:6:9:6:13
+@!!status:to be proved
+@!!obl:ASSUME NEW CONSTANT P(_),
+       NEW CONSTANT Q(_)
+PROVE  TRUE
+
+@!!END
+
+@!!BEGIN
+@!!type:obligationsnumber
+@!!count:2
+@!!END
+
+@!!BEGIN
+@!!type:obligation
+@!!id:1
+@!!loc:6:1:6:3
+@!!status:normalized
+@!!meth:time-limit: 5
+@!!obl:ASSUME NEW CONSTANT P(_),
+       NEW CONSTANT Q(_),
+       TRUE
+PROVE  (\A x : P(x) <=> Q(x)) => (CHOOSE x : P(x)) = (CHOOSE x : Q(x))
+
+@!!END
+
+@!!BEGIN
+@!!type:obligation
+@!!id:1
+@!!loc:6:1:6:3
+@!!status:failed
+@!!prover:smt
+@!!meth:time-limit: 5; time-used: 0.0 (0%)
+@!!reason:false
+@!!already:false
+@!!obl:
+(* SMT failed with status = sat
+ *)
+ASSUME NEW CONSTANT P(_),
+       NEW CONSTANT Q(_),
+       TRUE
+PROVE  (\A x : P(x) <=> Q(x)) => (CHOOSE x : P(x)) = (CHOOSE x : Q(x))
+
+@!!END
+
+@!!BEGIN
+@!!type:obligation
+@!!id:1
+@!!loc:6:1:6:3
+@!!status:normalized
+@!!meth:time-limit: 10
+@!!obl:ASSUME NEW CONSTANT P(_),
+       NEW CONSTANT Q(_),
+       TRUE
+PROVE  (\A x : P(x) <=> Q(x)) => (CHOOSE x : P(x)) = (CHOOSE x : Q(x))
+
+@!!END
+
+@!!BEGIN
+@!!type:obligation
+@!!id:1
+@!!loc:6:1:6:3
+@!!status:proved
+@!!prover:zenon
+@!!meth:time-limit: 10; time-used: 0.0 (0%)
+@!!already:false
+@!!obl:
+ASSUME NEW CONSTANT P(_),
+       NEW CONSTANT Q(_),
+       TRUE
+PROVE  (\A x : P(x) <=> Q(x)) => (CHOOSE x : P(x)) = (CHOOSE x : Q(x))
+
+@!!END
+
+@!!BEGIN
+@!!type:obligation
+@!!id:2
+@!!loc:6:9:6:13
+@!!status:trivial
+@!!prover:tlapm
+@!!already:false
+@!!obl:ASSUME NEW CONSTANT P(_),
+       NEW CONSTANT Q(_)
+PROVE  TRUE
+
+@!!END
+
+[INFO]: All 2 obligations proved.

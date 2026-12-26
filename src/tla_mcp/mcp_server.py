@@ -67,9 +67,9 @@ def create_server(service: WorkspaceService) -> MCPServer:
 
     @server.tool()
     def get_proof_context(target: str, snapshot_id: str | None = None, context_id: str | None = None,
-                          limit: Limit = 50, cursor: str | None = None) -> Response:
-        """Recover source-level proof hierarchy, conservative hypotheses and explicit justifications."""
-        return _invoke(service.get_proof_context, target, snapshot_id, context_id, limit, cursor)
+                          limit: Limit = 50, cursor: str | None = None, job_id: str | None = None) -> Response:
+        """Recover proof context and, with a TLAPM job ID, the corresponding obligation hypotheses."""
+        return _invoke(service.get_proof_context, target, snapshot_id, context_id, limit, cursor, job_id)
 
     @server.tool()
     def find_lemmas(goal: str, snapshot_id: str | None = None, context_id: str | None = None,
@@ -78,12 +78,12 @@ def create_server(service: WorkspaceService) -> MCPServer:
         return _invoke(service.find_lemmas, goal, snapshot_id, context_id, limit, cursor)
 
     @server.tool()
-    def submit_verification(tool: Literal["tlc", "sany"], target: str, configuration: str | None = None,
+    def submit_verification(tool: Literal["tlc", "sany", "tlapm"], target: str, configuration: str | None = None,
                             snapshot_id: str | None = None, timeout_seconds: Budget | None = None,
-                            memory_mib: Budget | None = None, workers: Budget = 1) -> Response:
-        """Queue a snapshot-bound check of a workspace .tla file. TLC requires a workspace .cfg file."""
+                            memory_mib: Budget | None = None, workers: Budget = 1, proof: str | None = None) -> Response:
+        """Check a workspace .tla file. TLC requires a .cfg. TLAPM accepts an indexed theorem or step as proof."""
         return _invoke(service.submit_verification, tool, target, configuration, snapshot_id,
-                       timeout_seconds, memory_mib, workers)
+                       timeout_seconds, memory_mib, workers, proof)
 
     @server.tool()
     def get_job_status(job_id: str) -> Response:
@@ -99,5 +99,10 @@ def create_server(service: WorkspaceService) -> MCPServer:
     def get_counterexample(job_id: str, limit: Limit = 50, cursor: str | None = None) -> Response:
         """Read a page of the retained TLC counterexample in state order."""
         return _invoke(service.get_counterexample, job_id, limit, cursor)
+
+    @server.tool()
+    def get_obligations(job_id: str, limit: Limit = 50, cursor: str | None = None) -> Response:
+        """Read a page of TLAPM obligations, including ordered backend attempts and their hypotheses."""
+        return _invoke(service.get_obligations, job_id, limit, cursor)
 
     return server

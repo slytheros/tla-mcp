@@ -46,7 +46,7 @@ def test_stdio_cli_parity(launch):
             assert set(tools) == {'workspace_status', 'refresh_index', 'search_symbols', 'get_definition',
                                   'get_references', 'get_dependencies', 'analyse_impact',
                                   'get_proof_context', 'find_lemmas', 'submit_verification', 'get_job_status',
-                                  'cancel_job', 'get_counterexample'}
+                                  'cancel_job', 'get_counterexample', 'get_obligations'}
             assert all('schema_version' in tool.output_schema['properties'] for tool in tools.values())
 
             async def call(name, arguments, command):
@@ -105,6 +105,39 @@ def test_stdio_cli_parity(launch):
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux verification worker")
 def test_verification_stdio_and_cli_share_jobs(launch, tmp_path):
     shutil.copytree(Path(__file__).parents[1] / "fixtures/verification", tmp_path, dirs_exist_ok=True)
+    (tmp_path / "Tiny.tla").write_text("---- MODULE Tiny ----\nX == TRUE\nY == X\nTHEOREM Claim == Y OBVIOUS\n====\n")
+    tlapm = tmp_path / "tlapm"
+    tlapm.write_text(f"""#!{sys.executable}
+import sys
+if sys.argv[1:] == ["--help"]:
+    print("--threads\\n--strict\\n--nofp\\n--printallobs\\n--toolbox")
+else:
+    assert sys.argv[-4:] == ["--toolbox", "4", "4", "Tiny.tla"]
+    sys.stderr.write('''@!!BEGIN
+@!!type:obligation
+@!!id:1
+@!!loc:4:20:4:27
+@!!status:to be proved
+@!!obl:Y
+@!!END
+@!!BEGIN
+@!!type:obligationsnumber
+@!!count:1
+@!!END
+@!!BEGIN
+@!!type:obligation
+@!!id:1
+@!!loc:4:20:4:27
+@!!status:trivial
+@!!prover:tlapm
+@!!already:false
+@!!obl:TRUE
+@!!END
+[INFO]: All 1 obligation proved.
+''')
+""")
+    tlapm.chmod(0o700)
+    launch.extend(["--tlapm", str(tlapm)])
 
     async def exercise(log):
         params = StdioServerParameters(command=sys.executable, args=[*launch, 'serve'])
@@ -132,6 +165,15 @@ def test_verification_stdio_and_cli_share_jobs(launch, tmp_path):
             result = cli(launch, 'submit-verification', 'sany', 'Tiny.tla')
             status = await wait_for(result['items'][0]['job_id'])
             assert status['items'][0]['result']['outcome'] == 'passed'
+            await call('refresh_index')
+            result = await call('submit_verification', tool='tlapm', target='Tiny.tla', proof='Tiny!Claim')
+            job_id = result['items'][0]['job_id']
+            status = await wait_for(job_id)
+            assert status['items'][0]['result']['outcome'] == 'passed'
+            assert await call('get_obligations', job_id=job_id) == cli(launch, 'get-obligations', job_id)
+            context = await call('get_proof_context', target='Tiny!Claim', job_id=job_id)
+            assert context == cli(launch, 'proof-context', 'Tiny!Claim', '--job-id', job_id)
+            assert any(item['role'] == 'obligation' for item in context['items'])
 
     with TemporaryFile(mode='w+') as log:
         asyncio.run(exercise(log))

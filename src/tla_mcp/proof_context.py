@@ -3,10 +3,24 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from itertools import pairwise
+from pathlib import Path
 
-from tla_mcp.domain import Diagnostic, Edge, EdgeKind, ProofStep, Provenance, QueryPage, Severity, Symbol, SymbolKind
+from tla_mcp.adapters.tlapm import ProofSelection
+from tla_mcp.domain import (
+    Diagnostic,
+    Edge,
+    EdgeKind,
+    ProofStep,
+    Provenance,
+    QueryPage,
+    Severity,
+    SourceSpan,
+    Symbol,
+    SymbolKind,
+)
 from tla_mcp.queries import (
     QueryReader,
     QueryStore,
@@ -106,6 +120,53 @@ class ProofContextItem:
     text: str | None = None
     edge: Edge | None = None
     by_only: bool | None = None
+    job_id: str | None = None
+    obligation_id: int | None = None
+    attempt: int | None = None
+    hypotheses: str | None = None
+    truncated: bool = False
+
+
+def _proof_span(reader: QueryReader, symbol: Symbol) -> SourceSpan:
+    if symbol.kind == SymbolKind.THEOREM and symbol.span:
+        return symbol.span
+    if symbol.kind == SymbolKind.PROOF_STEP and symbol.context_id:
+        # The symbol span is just the label. The outline includes the proof body.
+        steps = [step for outline in reader.proof_outlines(symbol.context_id)
+                 for step in outline.steps if step.symbol_id == symbol.id]
+        if len(steps) == 1 and steps[0].span:
+            return steps[0].span
+    raise ValueError("Expected a theorem or proof step with an indexed source range")
+
+
+def proof_selection(store: QueryStore, snapshot_id: str, context_id: str, module: str, proof: str,
+                    source: str) -> ProofSelection:
+    with store.open_query(snapshot_id) as reader:
+        matches = reader.lookup(proof, context_id)
+        if len(matches) != 1:
+            raise ValueError("Unknown or ambiguous proof in the target context")
+        symbol, = matches
+        span = _proof_span(reader, symbol)
+        if span.path != module or symbol.module != Path(module).stem or symbol.instance_id:
+            raise ValueError("Select a proof declared in the target module")
+        lines = source.splitlines()
+        if not 1 <= span.start_line <= span.end_line <= len(lines):
+            raise ValueError("Proof line range exceeds the staged source")
+        before = lines[span.start_line - 1][:span.start_column - 1]
+        after = lines[span.end_line - 1][span.end_column - 1:]
+        if _tokens(before) or _tokens(after):
+            raise ValueError("Cannot isolate the proof by line")
+        if symbol.kind == SymbolKind.PROOF_STEP:
+            for outline in reader.proof_outlines(context_id):
+                if not any(step.symbol_id == symbol.id for step in outline.steps):
+                    continue
+                for step in outline.steps:
+                    if step.symbol_id == symbol.id:
+                        continue
+                    if not step.span or (step.span.start_line <= span.end_line
+                                         and step.span.end_line >= span.start_line):
+                        raise ValueError("Cannot isolate the proof step by line")
+        return ProofSelection(module, span.start_line, span.end_line, symbol.id, symbol.kind.value)
 
 
 @dataclass(frozen=True)
@@ -121,13 +182,14 @@ class ProofQueries:
         self.store = store
 
     def context(self, snapshot_id: str, target: str, context_id: str | None = None, *,
-                limit: int = 50, cursor: str | None = None) -> QueryPage:
+                limit: int = 50, cursor: str | None = None, job_id: str | None = None,
+                obligations: Iterable[dict] = ()) -> QueryPage:
         _bound(limit, 200, 'limit')
         if not target.strip():
             raise ValueError('Target must not be empty')
         with self.store.open_query(snapshot_id) as reader:
             contexts = _context_ids(reader, context_id)
-            fingerprint = _fingerprint(snapshot_id, reader, 'proof_context', target, context_id, limit)
+            fingerprint = _fingerprint(snapshot_id, reader, 'proof_context', target, context_id, limit, job_id)
             offset = _offset(cursor, fingerprint)
             matches = reader.lookup(target, context_id)
             if len(matches) != 1:
@@ -138,6 +200,30 @@ class ProofQueries:
                 diagnostic = Diagnostic('not_proof_target', Severity.INFO, 'Select a theorem or proof step.')
                 return _page(snapshot_id, reader, contexts, (), limit, offset, fingerprint, (diagnostic,))
             items, diagnostics = _proof_items(reader, symbol)
+            if job_id:
+                span = _proof_span(reader, symbol)
+                linked = []
+                for obligation in obligations:
+                    location = SourceSpan.from_dict(obligation["span"])
+                    if obligation["context_id"] != symbol.context_id or location.path != span.path:
+                        continue
+                    if (location.start_line, location.start_column) < (span.start_line, span.start_column):
+                        continue
+                    if (location.end_line, location.end_column) > (span.end_line, span.end_column):
+                        continue
+                    attempts = obligation["attempts"]
+                    text = attempts[-1]["text"] if attempts else None
+                    if text:
+                        hypotheses = attempts[-1]["hypotheses"]
+                        linked.append(ProofContextItem(
+                            "obligation", symbol, text=text[:8192], hypotheses=hypotheses[:8192] if hypotheses else None,
+                            job_id=job_id,
+                            truncated=len(text) > 8192,
+                            obligation_id=obligation["id"], attempt=len(attempts),
+                        ))
+                if linked:
+                    items += tuple(linked)
+                    diagnostics = tuple(d for d in diagnostics if d.code != "obligation_hypotheses_unavailable")
             return _page(snapshot_id, reader, (symbol.context_id,), items[offset:], limit, offset,
                          fingerprint, diagnostics)
 
@@ -222,7 +308,7 @@ def _proof_items(reader: QueryReader, target: Symbol) -> tuple[tuple[ProofContex
             items.append(ProofContextItem('child', symbols[child.symbol_id], text=formula(child.symbol_id) or None))
     diagnostics = (
         Diagnostic('obligation_hypotheses_unavailable', Severity.INFO,
-                   'Actual obligation hypotheses are unavailable until a TLAPM run supplies them.'),
+                   'Supply a matching TLAPM job ID to retrieve actual obligation hypotheses.'),
         Diagnostic('source_proof_context', Severity.INFO,
                    'Source hypotheses and preceding steps are conservative visibility candidates; '
                    'USE/HIDE, BY ONLY and proof rules can change the actual obligation context. '

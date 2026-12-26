@@ -30,7 +30,9 @@ def _symbol(symbol: Symbol) -> dict[str, Any]:
     return {**asdict(symbol), 'id': symbol.id, 'qualified_name': symbol.qualified_name}
 
 
-def _item(item: Symbol | TraversalItem | ProofContextItem | LemmaCandidate) -> dict[str, Any]:
+def _item(item: Symbol | TraversalItem | ProofContextItem | LemmaCandidate | dict) -> dict[str, Any]:
+    if isinstance(item, dict):
+        return item
     if isinstance(item, Symbol):
         return _symbol(item)
     if isinstance(item, (ProofContextItem, LemmaCandidate)):
@@ -82,9 +84,10 @@ class WorkspaceService:
 
     def submit_verification(self, tool: str, target: str, configuration: str | None = None,
                             snapshot_id: str | None = None, timeout_seconds: int | None = None,
-                            memory_mib: int | None = None, workers: int = 1) -> Response:
+                            memory_mib: int | None = None, workers: int = 1, proof: str | None = None) -> Response:
         self._check_config()
-        request = VerificationRequest(snapshot_id, tool, target, configuration, timeout_seconds, memory_mib, workers)
+        request = VerificationRequest(snapshot_id, tool, target, configuration, timeout_seconds, memory_mib, workers,
+                                      proof)
         return self.get_job_status(self.jobs.submit(request))
 
     def get_job_status(self, job_id: str) -> Response:
@@ -97,6 +100,9 @@ class WorkspaceService:
     def cancel_job(self, job_id: str) -> Response:
         self.jobs.cancel(job_id)
         return self.get_job_status(job_id)
+
+    def get_obligations(self, job_id: str, limit: int = 50, cursor: str | None = None) -> Response:
+        return self._response(self._current(), self.jobs.obligations(job_id, limit, cursor))
 
     def get_counterexample(self, job_id: str, limit: int = 50, cursor: str | None = None) -> Response:
         response = self.get_job_status(job_id)
@@ -210,10 +216,22 @@ class WorkspaceService:
         return self._graph('impact', selector, snapshot_id, context_id, depth, limit, cursor)
 
     def get_proof_context(self, target: str, snapshot_id: str | None = None, context_id: str | None = None,
-                          limit: int = 50, cursor: str | None = None) -> Response:
+                          limit: int = 50, cursor: str | None = None, job_id: str | None = None) -> Response:
+        result = self.jobs.proof_result(job_id) if job_id is not None else None
+        if result:
+            if snapshot_id is not None and snapshot_id != result.snapshot_id:
+                raise ValueError("The proof job belongs to a different snapshot")
+            snapshot_id = result.snapshot_id
         selected, current = self._snapshot(snapshot_id)
-        page = self.proofs.context(selected, target, context_id, limit=limit, cursor=cursor)
-        return self._response(current, page)
+        records = self.jobs.proof_records(result) if result else ()
+        page = self.proofs.context(selected, target, context_id, limit=limit, cursor=cursor,
+                                   job_id=job_id, obligations=records)
+        response = self._response(current, page)
+        if result and not result.evidence["complete"]:
+            response.completeness = Completeness.PARTIAL
+            response.diagnostics.extend(asdict(Diagnostic("tlapm_report", Severity.WARNING, message))
+                                        for message in result.diagnostics)
+        return response
 
     def find_lemmas(self, goal: str, snapshot_id: str | None = None, context_id: str | None = None,
                     limit: int = 50, cursor: str | None = None) -> Response:

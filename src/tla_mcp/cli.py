@@ -22,8 +22,9 @@ def parser() -> argparse.ArgumentParser:
     parser.add_argument('--java', type=Path, help='Approved absolute Java executable')
     parser.add_argument('--tla2tools-jar', type=Path, help='Approved absolute tla2tools JAR')
     parser.add_argument('--sany-helper', type=Path, help='Approved absolute SANY graph helper JAR')
+    parser.add_argument('--tlapm', type=Path, help='Approved absolute TLAPM executable')
     parser.add_argument('--state-dir', type=Path, default=Path('.tla-mcp-state'), help='Approved index directory')
-    parser.add_argument('--enable-execution', action='store_true', help='Approve local SANY and TLC execution')
+    parser.add_argument('--enable-execution', action='store_true', help='Approve local verification execution')
     parser.add_argument('--timeout-seconds', type=int, default=120)
     parser.add_argument('--max-workers', type=int, default=1, help='Maximum concurrent workers')
     parser.add_argument('--memory-mib', type=int, default=1024)
@@ -32,17 +33,18 @@ def parser() -> argparse.ArgumentParser:
     commands.add_parser('status', help='Inspect published and current inputs')
     commands.add_parser('serve', help='Run the MCP stdio server')
     submit = commands.add_parser('submit-verification', help='Queue a snapshot-bound check')
-    submit.add_argument('tool', choices=('sany', 'tlc'))
+    submit.add_argument('tool', choices=('sany', 'tlc', 'tlapm'))
+    submit.add_argument('--proof', help='Indexed theorem or proof step for TLAPM')
     submit.add_argument('target')
     submit.add_argument('--configuration')
     submit.add_argument('--snapshot-id')
     submit.add_argument('--job-timeout-seconds', type=int)
     submit.add_argument('--job-memory-mib', type=int)
     submit.add_argument('--workers', type=int, default=1)
-    for name in ('get-job-status', 'cancel-job', 'get-counterexample'):
+    for name in ('get-job-status', 'cancel-job', 'get-counterexample', 'get-obligations'):
         job = commands.add_parser(name)
         job.add_argument('job_id')
-        if name == 'get-counterexample':
+        if name in ('get-counterexample', 'get-obligations'):
             job.add_argument('--limit', type=int, default=50)
             job.add_argument('--cursor')
     for name in ('search', 'definition', 'references', 'dependencies', 'impact', 'proof-context', 'find-lemmas'):
@@ -50,6 +52,8 @@ def parser() -> argparse.ArgumentParser:
         command.add_argument('text' if name == 'search' else 'selector')
         command.add_argument('--snapshot-id')
         command.add_argument('--context-id')
+        if name == 'proof-context':
+            command.add_argument('--job-id')
         command.add_argument('--limit', type=int, default=50, choices=range(1, 201), metavar='1..200')
         command.add_argument('--cursor')
         if name in ('dependencies', 'impact'):
@@ -71,7 +75,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     try:
         load = partial(load_config, args.workspace, toolchain=ToolchainConfig(args.java, args.tla2tools_jar,
-                                                                              sany_helper=args.sany_helper),
+                                                                              args.tlapm, args.sany_helper),
                              state_dir=args.state_dir, execution_limits=ExecutionLimits(
                                  enabled=args.enable_execution, timeout_seconds=args.timeout_seconds,
                                  max_workers=args.max_workers,
@@ -91,13 +95,16 @@ def main(argv: list[str] | None = None) -> int:
                 response = service.refresh_index()
         elif args.command == 'submit-verification':
             response = service.submit_verification(args.tool, args.target, args.configuration, args.snapshot_id,
-                                                   args.job_timeout_seconds, args.job_memory_mib, args.workers)
+                                                   args.job_timeout_seconds, args.job_memory_mib, args.workers,
+                                                   args.proof)
         elif args.command == 'get-job-status':
             response = service.get_job_status(args.job_id)
         elif args.command == 'cancel-job':
             response = service.cancel_job(args.job_id)
         elif args.command == 'get-counterexample':
             response = service.get_counterexample(args.job_id, args.limit, args.cursor)
+        elif args.command == 'get-obligations':
+            response = service.get_obligations(args.job_id, args.limit, args.cursor)
         elif args.command == 'status':
             response = service.workspace_status()
         else:
@@ -109,6 +116,8 @@ def main(argv: list[str] | None = None) -> int:
                        'limit': args.limit, 'cursor': args.cursor}
             if args.command in ('dependencies', 'impact'):
                 options['depth'] = args.depth
+            if args.command == 'proof-context':
+                options['job_id'] = args.job_id
             response = operations[args.command](getattr(args, 'text', None) if args.command == 'search'
                                                 else args.selector, **options)
         print(json.dumps(asdict(response), ensure_ascii=True))

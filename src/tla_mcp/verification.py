@@ -6,6 +6,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
@@ -14,10 +15,21 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 from uuid import uuid4
 
-from tla_mcp.adapters import process, tlc
+from tla_mcp.adapters import process, tlapm, tlc
 from tla_mcp.adapters.artifacts import read_trace, stage_file, stage_sources
+from tla_mcp.adapters.sqlite_store import SQLiteStore
 from tla_mcp.config import contained_path, validate_config
-from tla_mcp.domain import ExecutionLimits, ToolchainConfig, WorkspaceConfig
+from tla_mcp.domain import (
+    Completeness,
+    Diagnostic,
+    ExecutionLimits,
+    QueryPage,
+    Severity,
+    ToolchainConfig,
+    WorkspaceConfig,
+)
+from tla_mcp.proof_context import _assume_clause, proof_selection
+from tla_mcp.queries import _bound, _cursor, _offset
 from tla_mcp.workspace import capture_workspace, workspace_identity
 
 
@@ -39,6 +51,7 @@ class VerificationRequest:
     timeout_seconds: int | None = None
     memory_mib: int | None = None
     workers: int = 1
+    proof: str | None = None
 
 
 @dataclass(frozen=True)
@@ -61,10 +74,17 @@ class Job:
 
 
 def _check_request(request: VerificationRequest, limits: ExecutionLimits) -> None:
-    if request.tool not in ("tlc", "sany"):
-        raise ValueError("Expected tlc or sany")
+    if request.tool not in ("tlc", "sany", "tlapm"):
+        raise ValueError("Expected tlc, sany or tlapm")
     if (request.tool == "tlc") != (request.configuration is not None):
-        raise ValueError("TLC requires a .cfg selection and SANY takes no configuration")
+        raise ValueError("Only TLC requires a .cfg selection")
+    if request.proof is not None and (
+        request.tool != "tlapm" or not isinstance(request.proof, str)
+        or not request.proof.strip() or not request.proof.isprintable() or len(request.proof) > 1024
+    ):
+        raise ValueError("Expected a TLAPM theorem or proof step selector")
+    if request.tool == "tlapm" and request.memory_mib != limits.memory_mib:
+        raise ValueError("TLAPM does not support a per-job JVM heap budget")
     for value, suffix in ((request.target, ".tla"), (request.configuration, ".cfg")):
         if value is None:
             continue
@@ -86,8 +106,8 @@ def _check_request(request: VerificationRequest, limits: ExecutionLimits) -> Non
         value = getattr(request, name)
         if type(value) is not int or not 1 <= value <= maximum:
             raise ValueError(f"{name} must be between 1 and {maximum}")
-    if request.tool == "sany" and request.workers != 1:
-        raise ValueError("SANY uses one worker")
+    if request.tool != "tlc" and request.workers != 1:
+        raise ValueError("SANY and TLAPM use one worker")
 
 
 class JobSupervisor:
@@ -151,11 +171,12 @@ class JobSupervisor:
                 "INSERT INTO jobs(id, request, state) VALUES (?, ?, 'queued')", (job_id, json.dumps(asdict(request)))
             )
         tools = self.config.toolchain
-        if not limits.enabled or not tools.java or not tools.tla2tools_jar:
-            self._finish(job_id, tlc.Verdict("unavailable", "Verification or its Java toolchain is disabled"))
+        java = request.tool != "tlapm"
+        if not limits.enabled or (java and not (tools.java and tools.tla2tools_jar)) or (not java and not tools.tlapm):
+            self._finish(job_id, tlc.Verdict("unavailable", "Verification or its selected toolchain is disabled"))
         elif sys.platform != "linux":
             self._finish(job_id, tlc.Verdict("unavailable", "Process tree cleanup requires Linux"))
-        elif os.pathsep in str(tools.tla2tools_jar):
+        elif java and os.pathsep in str(tools.tla2tools_jar):
             self._finish(job_id, tlc.Verdict("unavailable", "The JAR path contains a Java classpath separator"))
         else:
             self._launch(job_id)
@@ -209,6 +230,64 @@ class JobSupervisor:
     def result(self, job_id: str) -> VerificationResult | None:
         return self.job(job_id).result
 
+    def proof_result(self, job_id: str) -> VerificationResult:
+        result = self.result(job_id)
+        if not result or "obligation_count" not in result.evidence:
+            raise ValueError("No TLAPM report for this job")
+        return result
+
+    def proof_records(self, result: VerificationResult) -> Iterator[dict]:
+        count = result.evidence["obligation_count"]
+        if not count:
+            return
+        number = 0
+        with (self.root / result.job_id / "obligations.jsonl").open() as stream:
+            for number, line in enumerate(stream, 1):
+                yield json.loads(line)
+        if number != count:
+            raise ValueError("Incomplete obligation artifact")
+
+    def obligations(self, job_id: str, limit: int = 50, cursor: str | None = None) -> QueryPage[dict]:
+        _bound(limit, 200, "limit")
+        result = self.proof_result(job_id)
+        identity = f"{job_id}.{result.snapshot_id}.{limit}"
+        offset = _offset(cursor, identity)
+        total = result.evidence["obligation_count"]
+        if cursor and offset >= total:
+            raise ValueError("Invalid obligation cursor")
+        items = []
+        size = 0
+        for index, item in enumerate(self.proof_records(result)):
+            if index < offset:
+                continue
+            item["job_id"] = job_id
+            length = len(json.dumps(item))
+            if len(items) == limit or (items and size + length > 65536):
+                break
+            if length > 65536:
+                # Keep the complete record on disk, even when a single sequent exceeds the page budget.
+                item["text"] = item["text"][:8192]
+                item["attempt_count"] = len(item["attempts"])
+                item["attempts"] = item["attempts"][-8:]
+                for attempt in item["attempts"]:
+                    for key in ("text", "hypotheses", "method", "reason"):
+                        if attempt[key]:
+                            attempt[key] = attempt[key][:1024]
+                item["truncated"] = True
+                if len(json.dumps(item)) > 65536:
+                    item = {key: item[key] for key in (
+                        "job_id", "id", "span", "status", "fingerprint", "attempt_count", "truncated"
+                    )}
+            items.append(item)
+            size += length
+        more = offset + len(items) < total
+        diagnostics = tuple(Diagnostic("tlapm_report", Severity.WARNING, message) for message in result.diagnostics)
+        return QueryPage(
+            result.snapshot_id, tuple(items), diagnostics,
+            Completeness.COMPLETE if result.evidence["complete"] else Completeness.PARTIAL,
+            next_cursor=_cursor(identity, offset + len(items)) if more else None, page_truncated=more,
+        )
+
     def cancel(self, job_id: str) -> JobState:
         with self._db() as db:
             row = db.execute(
@@ -255,7 +334,7 @@ class JobSupervisor:
         with self._db() as db:
             return bool(db.execute("SELECT stop FROM jobs WHERE id=?", (job_id,)).fetchone()[0])
 
-    def _finish(self, job_id: str, verdict: tlc.Verdict, *, identity="", digest=None, code=None) -> None:
+    def _finish(self, job_id: str, verdict: tlc.Verdict, *, identity="", digest=None, code=None, evidence=None) -> None:
         with self._db() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT request, stop FROM jobs WHERE id=? AND result IS NULL", (job_id,)).fetchone()
@@ -276,10 +355,78 @@ class JobSupervisor:
                 verdict.outcome,
                 identity,
                 digest,
-                {"exit_code": code, "trace_states": verdict.trace_states},
+                {"exit_code": code, "trace_states": verdict.trace_states, **(evidence or {})},
                 [verdict.diagnostic[:2000]] if verdict.diagnostic else [],
             )
             db.execute("UPDATE jobs SET state=?, result=? WHERE id=?", (state, json.dumps(asdict(result)), job_id))
+
+    def _run_proof(self, job_id: str, request: VerificationRequest, context_id: str, identity: str, work: Path) -> None:
+        selection = tlapm.ProofSelection(request.target)
+        if request.proof is not None:
+            source = (work / Path(request.target).name).read_text()
+            try:
+                selection = proof_selection(
+                    SQLiteStore(self.config), request.snapshot_id, context_id, request.target, request.proof, source
+                )
+            except KeyError:
+                raise ValueError("Index the selected snapshot before requesting a named proof") from None
+
+        directory = self.root / job_id
+        executable = self.config.toolchain.tlapm
+        deadline = time.monotonic() + request.timeout_seconds
+        probe = work / "probe"
+        probe.mkdir()
+        help_run = process.run_process([str(executable), "--help"], probe, request.timeout_seconds,
+                                       lambda: self._stopped(job_id))
+        for name in ("stdout", "stderr"):
+            if (probe / name).exists():
+                (probe / name).rename(directory / f"help-{name}")
+        if help_run.cancelled or help_run.timed_out or help_run.returncode:
+            outcome = "cancelled" if help_run.cancelled else "timed_out" if help_run.timed_out else "tool_error"
+            self._finish(job_id, tlc.Verdict(outcome, "TLAPM capability probe did not complete"), identity=identity)
+            return
+        help_text = (directory / "help-stdout").read_text() + "\n" + (directory / "help-stderr").read_text()
+        try:
+            command = tlapm.command(executable, selection, help_text)
+        except RuntimeError as exc:
+            self._finish(job_id, tlc.Verdict("unavailable", str(exc)), identity=identity)
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            self._finish(job_id, tlc.Verdict("timed_out", "TLAPM exceeded its time budget"), identity=identity)
+            return
+        run = process.run_process(command, work, remaining, lambda: self._stopped(job_id))
+        for name in ("stdout", "stderr"):
+            if (work / name).exists():
+                (work / name).rename(directory / name)
+        if run.cancelled:
+            self._finish(job_id, tlc.Verdict("cancelled"), identity=identity)
+            return
+        with (directory / "stderr").open("rb") as stream:
+            report = tlapm.parse_report(stream.read(tlapm.MAX_REPORT_BYTES + 1), selection, identity)
+        strict = "--strict" in command
+        if run.timed_out:
+            report.outcome, report.diagnostic = "timed_out", "TLAPM exceeded its time budget"
+            report.complete = False
+        elif run.returncode not in (0, 10, 11, 12) or (run.returncode and report.outcome == "passed"):
+            report.outcome, report.diagnostic = "tool_error", f"Unexpected TLAPM exit {run.returncode}"
+            report.complete = False
+        elif not strict and report.outcome == "passed":
+            report.outcome, report.diagnostic = "unavailable", "TLAPM lacks strict incomplete-proof checks"
+        with (directory / "obligations.jsonl").open("x") as stream:
+            for obligation in report.obligations:
+                record = asdict(obligation)
+                record["context_id"] = context_id
+                for attempt in record["attempts"]:
+                    attempt["hypotheses"] = _assume_clause(attempt["text"]) if attempt["text"] else None
+                stream.write(json.dumps(record) + "\n")
+        evidence = {
+            "selection": asdict(selection), "context_id": context_id, "strict": strict, "complete": report.complete,
+            "reported_count": report.count, "obligation_count": len(report.obligations),
+            "missing": report.missing, "omitted": report.omitted,
+        }
+        self._finish(job_id, tlc.Verdict(report.outcome, report.diagnostic), identity=identity,
+                     code=run.returncode, evidence=evidence)
 
     def _run(self, job_id: str) -> None:
         while not self._claim(job_id):
@@ -307,6 +454,9 @@ class JobSupervisor:
             with TemporaryDirectory(dir=directory) as temporary:
                 work = Path(temporary)
                 stage_sources(self.config, context, snapshot, work)
+                if request.tool == "tlapm":
+                    self._run_proof(job_id, request, context.id, snapshot.toolchain_digest, work)
+                    return
                 if request.configuration:
                     cfg = Path(request.configuration).name
                     digest = stage_file(
