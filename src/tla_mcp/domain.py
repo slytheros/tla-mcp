@@ -631,6 +631,14 @@ class Edge:
         )
 
 
+def edge_sort_key(edge: Edge) -> tuple[str, str, EdgeKind, str, str, str, int, str]:
+    """Order fresh and rebased edges alike, treating missing occurrences as zero."""
+    return (
+        edge.source_id, edge.target_id, edge.kind, str(edge.span), edge.detail or "", edge.span_kind or "",
+        edge.occurrence or 0, str(edge.application_span),
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class CoverageGap:
     """A missing relationship, with unknown endpoints left open."""

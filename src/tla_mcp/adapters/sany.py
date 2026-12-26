@@ -82,6 +82,7 @@ from tla_mcp.domain import (
     Symbol,
     SymbolKind,
     WorkspaceConfig,
+    edge_sort_key,
     semantic_identity,
 )
 from tla_mcp.toolchain import (
@@ -1291,6 +1292,31 @@ def _def_spans(source: _Source, definitions: list[DefRef]) -> list[SourceSpan]:
     return spans
 
 
+def _index_def_spans(
+    proofs: tuple[ProofOutline, ...], aliases: dict[str, str], sources: dict[str, _Source],
+) -> dict[tuple[str, int], SourceSpan]:
+    """Match each clause as a unit for both EXPANDS edges and proof outlines."""
+    # _Records.add_ref numbers DEF references across the owning entry, not per clause.
+    # The owner and occurrence therefore identify a token even across USE and HIDE.
+    def_spans: dict[tuple[str, int], SourceSpan] = {}
+    clauses: dict[tuple[str, SourceSpan], dict[int, DefRef]] = {}
+    for proof in proofs:
+        groups = [(aliases.get(proof.theorem_uid, proof.theorem_uid), proof.root_by_defs + proof.directives)]
+        groups.extend((step.def_uid or step.node_uid, step.defs) for step in proof.steps)
+        for uid, definitions in groups:
+            for definition in definitions:
+                clause = definition.clause_span
+                if clause and clause.path in sources and definition.occurrence is not None:
+                    clauses.setdefault((uid, clause), {})[definition.occurrence] = definition
+    for (uid, clause), occurrences in clauses.items():
+        ordered = sorted(occurrences)
+        spans = _def_spans(sources[clause.path], [occurrences[i] for i in ordered])
+        for occurrence, span in zip(ordered, spans):
+            def_spans[(uid, occurrence)] = span
+
+    return def_spans
+
+
 class SanyAdapter:
     """Analyse a captured context with the explicitly approved SANY frontend."""
 
@@ -1476,21 +1502,7 @@ def _build_batch(
         for module in result.modules if module.span is not None
     }
     nested_files = {module.module_file for module in result.modules if module.name != module.module_file}
-    def_spans = {}
-    clauses: dict[tuple[str, SourceSpan], dict[int, DefRef]] = {}
-    for proof in result.proofs:
-        groups = [(aliases.get(proof.theorem_uid, proof.theorem_uid), proof.root_by_defs + proof.directives)]
-        groups.extend((step.def_uid or step.node_uid, step.defs) for step in proof.steps)
-        for uid, definitions in groups:
-            for definition in definitions:
-                clause = definition.clause_span
-                if clause and clause.path in sources and definition.occurrence is not None:
-                    clauses.setdefault((uid, clause), {})[definition.occurrence] = definition
-    for (uid, clause), occurrences in clauses.items():
-        ordered = sorted(occurrences)
-        spans = _def_spans(sources[clause.path], [occurrences[i] for i in ordered])
-        for occurrence, span in zip(ordered, spans):
-            def_spans[(uid, occurrence)] = span
+    def_spans = _index_def_spans(result.proofs, aliases, sources)
 
     def resolve_module(name: str) -> str | None:
         matches = modules_by_name.get(name, ())
@@ -1800,10 +1812,7 @@ def _build_batch(
         context_id=context.id,
         snapshot_id=snapshot.id,
         symbols=tuple(symbols),
-        edges=tuple(sorted(edges, key=lambda e: (
-            e.source_id, e.target_id, e.kind, str(e.span), e.detail or "", e.span_kind or "",
-            e.occurrence or 0, str(e.application_span),
-        ))),
+        edges=tuple(sorted(edges, key=edge_sort_key)),
         diagnostics=tuple(diagnostics),
         input_digests=tuple(sorted(
             (source.path, source.digest) for source in sources.values() if source.digest is not None

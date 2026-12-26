@@ -17,6 +17,7 @@ from tla_mcp.domain import (
     SymbolKind,
     WorkspaceConfig,
     combined_coverage,
+    edge_sort_key,
     semantic_identity,
 )
 from tla_mcp.workspace import capture_workspace
@@ -141,8 +142,7 @@ def _rebase(batch: AnalysisBatch, snapshot: Snapshot) -> AnalysisBatch:
                             origin_id=optional(s.origin_id)) for s in batch.symbols)
     edges = tuple(sorted(
         (replace(e, source_id=ids[e.source_id], target_id=ids[e.target_id]) for e in batch.edges),
-        key=lambda e: (e.source_id, e.target_id, e.kind, str(e.span), e.detail or "", e.span_kind or "",
-                       e.occurrence or 0, str(e.application_span)),
+        key=edge_sort_key,
     ))
     instances = tuple(replace(
         instance,
