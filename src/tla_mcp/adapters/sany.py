@@ -1,4 +1,7 @@
-"""Streaming reader for SANY ``XMLExporter`` output (tla2tools 1.7.4).
+"""Read direct SANY graph records or streaming XML from tla2tools 1.7.4.
+
+Both frontends share symbol, proof and instance assembly. The XML reader
+handles the following exporter format.
 
 The export is one flat ``<context>`` of ``<entry>`` records whose bodies
 (``OpApplNode`` trees) can be hundreds of megabytes per module -- a 2 GB
@@ -273,7 +276,8 @@ class _Records:
             return SymbolKind.THEOREM
         return SymbolKind.OPERATOR
 
-    def _build(self, *, standard_names: frozenset[str], xml_bytes: int, parse_seconds: float) -> AnalysisResult:
+    def _build(self, *, standard_names: frozenset[str], xml_bytes: int, parse_seconds: float,
+               include_unnamed: bool = False) -> AnalysisResult:
         by_uid: dict[str, _EntryRec] = {}
         for entry in self.entries:
             if entry.uid is not None:
@@ -283,6 +287,20 @@ class _Records:
 
         # --- stable ids for symbol entries (collision -> "#<uid>" suffix) ---
         sym_entries = [e for e in self.entries if e.kind in SYMBOL_KINDS and e.uid is not None]
+        # SANY supplies a node UID even when an unnamed QED or theorem
+        # has no separate definition. Keep its outgoing references attached
+        # to that node, without inventing a declaration or a proof label.
+        unnamed: dict[str, SymbolKind] = {}
+        if include_unnamed:
+            step_uids = {uid for entry in self.entries for uid in entry.step_uids}
+            for uid, entry in by_uid.items():
+                if entry.kind == "TheoremNode" and entry.def_uid is None:
+                    unnamed[uid] = SymbolKind.PROOF_STEP if uid in step_uids else SymbolKind.THEOREM
+                elif entry.kind == "AssumeNode" and not any(
+                    ref["refkind"] == RefKind.ASSUMPTION_USE for ref in entry.refs
+                ):
+                    unnamed[uid] = SymbolKind.ASSUMPTION
+            sym_entries.extend(by_uid[uid] for uid in unnamed)
         base_sid: dict[str, str] = {}
         counts: dict[str, int] = {}
         for entry in sym_entries:
@@ -312,8 +330,8 @@ class _Records:
             symbol = Symbol(
                 uid=entry.uid or "",
                 sid=sid_of.get(entry.uid, ""),
-                kind=self._symbol_kind(entry),
-                name=entry.uniquename or "",
+                kind=unnamed.get(entry.uid) or self._symbol_kind(entry),
+                name=entry.uniquename or (f"#{entry.uid}" if entry.uid in unnamed else ""),
                 module=self._module_of(entry),
                 arity=entry.arity or 0,
                 level=entry.level or 0,
@@ -515,7 +533,7 @@ class _Records:
             def_rec = def_by_uid.get(entry.def_uid) if entry.def_uid is not None else None
             def_name = def_rec.uniquename if def_rec is not None and def_rec.uniquename else ""
             is_step_def = bool(def_name and STEP_NAME_RE.match(def_name))
-            if not entry.step_uids and is_step_def:
+            if not entry.step_uids and (is_step_def or unnamed.get(entry.uid) == SymbolKind.PROOF_STEP):
                 continue  # a plain proof step, not a root
             steps: list[ProofStep] = []
             for step_uid in entry.step_uids:
@@ -525,7 +543,8 @@ class _Records:
                 step_def = def_by_uid.get(step_node.def_uid) if step_node.def_uid is not None else None
                 step_name = (step_def.uniquename if step_def is not None and step_def.uniquename else "") or f"#{step_uid}"
                 match = STEP_NAME_RE.match(step_name)
-                is_qed = step_def is not None and any(builtin_name.get(q) == QED_BUILTIN for q in step_def.qed_uids)
+                body = step_def or step_node
+                is_qed = any(builtin_name.get(q) == QED_BUILTIN for q in body.qed_uids)
                 steps.append(
                     ProofStep(
                         node_uid=step_uid,
@@ -978,7 +997,8 @@ def read_graph(path: Path, max_body_references: int = DEFAULT_MAX_BODY_REFERENCE
                 owner, target, relation, role, span = fields
                 entry = entries[owner]
                 kind = RefKind(relation)
-                tag = entries[target].kind + "Ref"
+                target_kind = entries[target].kind
+                tag = "TheoremDefRef" if target_kind == "TheoremDefNode" else target_kind + "Ref"
                 if kind == RefKind.INSTANCE_VALUE:
                     if subst is None or instance["owner"] is not entry:
                         raise ValueError("Unowned SANY substitution value")
@@ -1015,7 +1035,8 @@ def read_graph(path: Path, max_body_references: int = DEFAULT_MAX_BODY_REFERENCE
                 raise ValueError(f"Unknown SANY graph record {op}")
         else:
             raise ValueError("Incomplete SANY graph")
-    result = records._build(standard_names=frozenset(), xml_bytes=0, parse_seconds=time.monotonic() - started)
+    result = records._build(standard_names=frozenset(), xml_bytes=0, parse_seconds=time.monotonic() - started,
+                            include_unnamed=True)
     return replace(result, diagnostics=(*result.diagnostics, *warnings))
 
 
@@ -1396,8 +1417,8 @@ def _build_batch(
     nested_files = {module.module_file for module in result.modules if module.name != module.module_file}
     def_spans = {}
     for proof in result.proofs:
-        groups = [(aliases.get(proof.theorem_uid), proof.root_by_defs)]
-        groups.extend((step.def_uid, step.defs) for step in proof.steps)
+        groups = [(aliases.get(proof.theorem_uid, proof.theorem_uid), proof.root_by_defs)]
+        groups.extend((step.def_uid or step.node_uid, step.defs) for step in proof.steps)
         for uid, definitions in groups:
             for definition in definitions:
                 clause = definition.clause_span
@@ -1429,7 +1450,7 @@ def _build_batch(
         if parent is None or target is None:
             diagnostics.append(Diagnostic(
                 DiagnosticCode.COVERAGE_LIMITATION, Severity.WARNING,
-                f"Instance {instance.name} has incomplete module ownership in XML",
+                f"Instance {instance.name} has incomplete module ownership",
             ))
         substitutions = []
         for subst in instance.substitutions:
@@ -1590,13 +1611,13 @@ def _build_batch(
 
     proofs = []
     for proof in result.proofs:
-        uid = aliases.get(proof.theorem_uid)
+        uid = aliases.get(proof.theorem_uid, proof.theorem_uid)
         if uid not in ids:
             continue
         steps = tuple(replace(
-            step, symbol_id=ids.get(step.def_uid), span=mapped(step.span),
+            step, symbol_id=ids.get(step.def_uid or step.node_uid), span=mapped(step.span),
             facts=tuple(fact(ref) for ref in step.facts),
-            defs=tuple(definition(step.def_uid, ref) for ref in step.defs),
+            defs=tuple(definition(step.def_uid or step.node_uid, ref) for ref in step.defs),
         ) for step in proof.steps)
         proofs.append(replace(
             proof, theorem_sid=ids[uid], steps=steps,

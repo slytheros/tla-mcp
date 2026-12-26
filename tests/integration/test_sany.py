@@ -121,6 +121,7 @@ def test_proof_and_import_edges(config):
     assert outline.root_by_defs[0].span == expansion.span
     main_outline = next(p for p in batch.proofs if p.theorem_sid == theorem.id)
     assert [step.name for step in main_outline.steps] == ["<1>1", "<1>2", "<1>3"]
+    assert main_outline.steps[-1].is_qed
     assert main_outline.steps[1].facts[0].target_id == main_outline.steps[0].symbol_id
     module = symbol(batch, "SemanticTest")
     natural = symbol(batch, "Naturals")
@@ -287,3 +288,28 @@ def test_simple_explicit_bindings_complete(config):
     foo, bar = symbol(batch, "Simple!Foo"), symbol(batch, "Simple!Bar")
     assert any(e.source_id == bar.id and e.target_id == foo.id and e.span_kind == "token"
                and e.span == SourceSpan("Simple.tla", 3, 8, 3, 11) for e in batch.edges)
+
+
+@pytest.mark.parametrize("sany_helper", ["java"], indirect=True)
+def test_unnamed_theorem_and_qed_keep_their_own_citations(config):
+    (config.root / "Unnamed.tla").write_text(
+        "---- MODULE Unnamed ----\n"
+        "Base == TRUE\n"
+        "THEOREM Claim == Base\n"
+        "<1>1. Base BY DEF Base\n"
+        "<1> QED BY <1>1\n"
+        "THEOREM Base BY Claim\n"
+        "====\n"
+    )
+    batch = analyse(config, "Unnamed.tla")
+    claim = symbol(batch, "Unnamed!Claim")
+    outline = next(p for p in batch.proofs if p.theorem_sid == claim.id)
+    first, qed = outline.steps
+    assert qed.is_qed and qed.symbol_id
+    assert qed.facts[0].target_id == first.symbol_id
+    assert any(e.source_id == qed.symbol_id and e.target_id == first.symbol_id and e.kind == "cites"
+               for e in batch.edges)
+    anonymous = next(s for s in batch.symbols if s.kind == "theorem" and s.span.start_line == 6)
+    assert any(e.source_id == anonymous.id and e.target_id == claim.id and e.kind == "cites"
+               for e in batch.edges)
+    assert not any(d.code == "unresolved_reference" for d in batch.diagnostics)

@@ -17,7 +17,7 @@ from tla_mcp.toolchain import discover_toolchain
 
 
 @pytest.fixture
-def launch(tmp_path):
+def launch(tmp_path, sany_helper):
     tc, errors = discover_toolchain()
     if tc is None:
         if os.environ.get('TLA_MCP_REQUIRE_TOOLCHAIN') == '1':
@@ -25,8 +25,11 @@ def launch(tmp_path):
         pytest.skip('; '.join(errors))
     (tmp_path / 'Tiny.tla').write_text('---- MODULE Tiny ----\nX == TRUE\nY == X\nTHEOREM Claim == Y\n====\n')
     (tmp_path / 'Other.tla').write_text('---- MODULE Other ----\nX == TRUE\n====\n')
-    return ['-m', 'tla_mcp.main', '--workspace', str(tmp_path), '--java',
+    args = ['-m', 'tla_mcp.main', '--workspace', str(tmp_path), '--java',
             str(Path(shutil.which(tc.java) or tc.java).resolve()), '--tla2tools-jar', str(tc.jar), '--enable-execution']
+    if sany_helper:
+        args.extend(['--sany-helper', str(sany_helper)])
+    return args
 
 
 def cli(launch, *args):
@@ -106,7 +109,7 @@ def test_cli_rejects_inaccessible_workspace_and_bounds(launch, tmp_path):
         assert result.stderr
 
 
-def test_slytheros_stdio_navigation(tmp_path):
+def test_slytheros_stdio_navigation(tmp_path, sany_helper):
     suite_var, tlaps_var = os.environ.get('TLA_MCP_INTERACTION'), os.environ.get('TLA_MCP_TLAPS')
     if not suite_var or not tlaps_var:
         if os.environ.get('TLA_MCP_REQUIRE_INTERACTION') == '1':
@@ -131,6 +134,8 @@ def test_slytheros_stdio_navigation(tmp_path):
     shutil.copyfile(tlaps, tmp_path / 'lib/TLAPS.tla')
     launch = ['-m', 'tla_mcp.main', '--workspace', str(tmp_path), '--java',
               str(Path(shutil.which(tc.java) or tc.java).resolve()), '--tla2tools-jar', str(tc.jar), '--enable-execution']
+    if sany_helper:
+        launch.extend(['--sany-helper', str(sany_helper)])
     executable = Path(sys.executable).with_name('tla-mcp')
     process = subprocess.run([str(executable), *launch[2:], 'index'], capture_output=True, text=True, check=False)
     assert process.returncode == 0, process.stderr
