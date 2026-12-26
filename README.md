@@ -4,7 +4,7 @@ A standalone, local-first TLA+ development server that provides reliable semanti
 
 ## Overview
 
-The local CLI and MCP server support symbol lookup, explicit theorem citation tracking, dependency analysis, impact assessment, source-level proof context and heuristic lemma discovery. Later releases add model checking and evidence management.
+The local CLI and MCP server support symbol lookup, explicit theorem citations, dependency and impact analysis, source-level proof context and heuristic lemma discovery. Linux verification workers run TLC and TLAPM jobs and retain evidence tied to the input snapshot.
 
 ## Architecture
 
@@ -16,7 +16,7 @@ The server follows a clean architecture pattern:
 
 ## Technology Stack
 
-- Python 3.12+
+- Linux x86-64 with Python 3.12+
 - Official MCP Python SDK (2.x series)
 - Java 17 with tla2tools.jar 1.7.4
 - SQLite with FTS5 for semantic indexing
@@ -39,13 +39,22 @@ uv run --locked tla-mcp "${args[@]}" serve
 
 Use the same approved launch settings for the CLI and MCP client. See [CLI and MCP tools](docs/mcp-tools.md) for all commands, server setup, and the JSON contract.
 
-Run the regression suite with `uv run --locked pytest` and lint with `uv run --locked ruff check .`. To require the live semantic fixtures, set `TLA_MCP_JAR="$PWD/tools/tla2tools.jar"` and `TLA_MCP_REQUIRE_TOOLCHAIN=1`.
+Try the [reservations model](examples/reservations) with `definition 'Reservations!Desk!Available'` or the [permissions proof](examples/permissions) with `proof-context 'Permissions!<2>2'`. Use the example directory as `--workspace`.
+
+For a clean installation, build the distribution and install the wheel into a new environment. Supply Java and the JAR separately.
+
+```sh
+uv build
+uv venv --python 3.12 /tmp/tla-mcp-env
+uv pip install --python /tmp/tla-mcp-env/bin/python dist/tla_mcp-0.1.0-py3-none-any.whl
+/tmp/tla-mcp-env/bin/tla-mcp --help
+```
+
+Run the regression suite with `uv run --locked pytest -v` and lint with `uv run --locked ruff check .`. See [compatibility and limits](docs/compatibility.md) for the tested toolchains and live test settings.
 
 ## Development Status
 
-**R1 (Semantic Navigation)** provides workspace indexing, symbol search, definition lookup, direct references, bounded dependency and impact traversal, and explicit snapshot freshness and coverage via CLI or local stdio MCP. R0's [trial report](docs/r0-trial-final-report.md) documents frontend limitations, including unsupported proof visibility and nested instance cases. **R2 in progress** adds source-level proof context and candidate lemma discovery. Actual obligation context, TLC/TLAPS verification jobs and evidence belong to R3.
-
-The [SANY graph helper](docs/configuration.md#direct-sany-graph-helper) reads declarations, references, proof steps and substitutions through the Java API. The pinned SlytherOS interaction smoke suite checks navigation through CLI and MCP. The [navigation benchmark](docs/benchmark.md) measures six product suites, checks the source oracle and records replay inputs. The paired agent pilot requires an approved execution budget.
+The [SANY graph helper](docs/configuration.md#direct-sany-graph-helper) reads declarations, references, proof steps and substitutions through the Java API. The [SlytherOS benchmark](docs/benchmark.md) covers six product suites, incremental edits and project verification controls. The paired agent pilot is deferred.
 
 For detailed implementation plans and architecture decisions, see:
 - `docs/design.md` - System architecture and design principles

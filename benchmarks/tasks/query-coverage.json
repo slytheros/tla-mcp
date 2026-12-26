@@ -1,0 +1,37 @@
+{
+  "default_status": "complete",
+  "exceptions": {
+    "S03": "partial"
+  },
+  "required_reasons": {
+    "S03": ["depth_limit", "uncertain_dependencies"]
+  },
+  "reverse": [
+    {
+      "suite": "interaction",
+      "root": "models/interaction/TemporalEliminationProbe.tla",
+      "selector": "TemporalEliminationProbe!AlwaysElimination",
+      "status": "complete",
+      "empty": true
+    },
+    {
+      "suite": "composition",
+      "root": "models/composition/CompositionFaultRetirement.tla",
+      "selector": "Communication!CommRetire",
+      "status": "partial",
+      "reason": "skipped_instance_body"
+    }
+  ],
+  "selectors": [
+    ["CommunicationAcquisitionEnabled", 83, "CommunicationAcquisitionEnabled!AcquisitionWitness!WitnessExistence"],
+    ["CommunicationDataEnabled", 83, "CommunicationDataEnabled!DataWitness!WitnessExistence"],
+    ["CommunicationTimeoutEnabled", 62, "CommunicationTimeoutEnabled!TimeoutWitness!WitnessExistence"],
+    ["CommunicationServiceEnabled", 122, "CommunicationServiceEnabled!ServiceWitness!WitnessExistence"],
+    ["CommunicationServiceAdvanceFacts", 19, "CommunicationServiceStageMath!ServiceOutputAfter"]
+  ],
+  "paths": [
+    ["CompositionChannelFamily", "FamilyKernel"],
+    ["CompositionChannelObservation", "FamilyObservation"],
+    ["CompositionJointChannelKernelProofBinding", "KernelProof"]
+  ]
+}

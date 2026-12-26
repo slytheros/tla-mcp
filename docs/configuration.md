@@ -82,15 +82,21 @@ For standalone analysis, the adapter checks the snapshot and context. During an 
 
 `AnalysisBatch` contains symbols, typed edges, module instances, proof outlines, diagnostics, input digests and completeness. Symbol and instance IDs incorporate the snapshot and resolution context. Qualified names can repeat, especially for lexical declarations, so use IDs when following edges. Source paths are workspace-relative, use the configured `library://<index>/` namespace for external libraries, or use `jar://<name>.tla` for bundled modules. The JAR fingerprint covers bundled inputs.
 
-The adapter preserves SANY's explicit bindings, including bound parameters, local definitions, instantiated operators and substituted values. It verifies module headers, EXTENDS targets and supported identifier and DEF token locations against the staged source. References whose precise token location cannot be established retain an application span or an unavailable location. The edge's `span_kind` records the precision. Source positions use one-based lines and columns with exclusive ends and SANY's eight-column tab stops.
+The adapter preserves SANY's explicit bindings, including bound parameters, local definitions, instantiated operators and substituted values. It verifies module headers, EXTENDS targets, identifiers and ordered DEF entries against the staged source. Repeated names have separate occurrences. The edge's `span_kind` records the precision. Source positions use one-based lines and columns with exclusive ends and SANY's eight-column tab stops.
 
-An instance substitution retains its bound formal and value references, expression text and default-substitution indicator when available. Generated default references are labeled with the instance location. Instance expansion symbols retain the INSTANCE declaration span supplied by SANY. The index does not resolve every original declaration location or nested and LET instance context. Those limitations are reported in diagnostics.
+The Java helper supplies operator positions from the syntax tree. The adapter checks spelling and bounds before returning a token span. For these refined operators, `application_span` retains the enclosing expression when it differs from the token. A parameterized instance such as `SF(object)!SemTakeAt(call,entry)` can point to the member token `SemTakeAt`. For a parameterized proof selector, the helper checks SANY's explicit enclosing theorem or step against the label in the selector. Unverified positions retain an application span or an unavailable location.
+
+An instance substitution retains its bound formal and value references, expression text and default-substitution indicator when available. Generated default references are labeled with the instance location. Instance expansion symbols retain the INSTANCE declaration span supplied by SANY. When the helper supplies a verified source declaration, `origin_id` points to that declaration in the same context. Each instance keeps its own symbol and substitution identities. Missing origins and ambiguous nested and LET instance contexts remain partial.
+
+For a verified nested instance, the symbol's `instance_path` lists the instance IDs from outermost to innermost. The adapter checks each substitution wrapper against its declaration and the enclosing module's EXTENDS chain. In a forward dependency query, `instance_projection` identifies a direct use recovered from the source declaration of a single-level copy. The adapter projects built-ins and simple substitutions to one bound name. The range points to the authored use. Skipped bodies still qualify the search because more dependencies may exist. Reverse searches use the stored graph and account for those gaps.
+
+The index stores graph scan evidence separately from the context totals. An empty gap list records a completed scan with no detected graph omissions. An absent list indicates unavailable evidence. When a reference cap drops a use, the index retains the known owner, target and relationship for scope checks. A query can therefore report complete direct citations while a different owner's missing body makes reverse impact partial. See [query coverage](mcp-tools.md#reading-query-coverage).
 
 Completeness describes the supported source graph for the selected context. Complete batches have no detected gaps in that graph. Partial batches retain available bindings and report source errors, missing locations, capped body references or unsupported scope. Unavailable batches report tool, snapshot or export failures. External visibility enumeration, implicit proof hypotheses and generated proof obligations require additional analysis beyond Task 2.
 
 ## Direct SANY graph helper
 
-With `sany_helper` or the CLI option `--sany-helper /absolute/path/to/sany-graph.jar`, the adapter invokes SANY once and reads a versioned stream of graph records from the private staging directory. Without that option the adapter uses the XML exporter. The helper is an approved executable input. Its path and digest participate in snapshot identity. A failed helper run reports diagnostics under the configured timeout and heap limits.
+With `sany_helper` or the CLI option `--sany-helper /absolute/path/to/sany-graph.jar`, the adapter invokes SANY once and reads a versioned stream of graph records from the private staging directory. The reader supports `sany-graph-1` through `sany-graph-3`. Version 2 adds operator positions and source declaration links. Version 3 records completed body scans and nested substitution sites for query coverage. Without a helper the adapter uses the XML exporter. The helper is an approved executable input. Its path and digest participate in snapshot identity. A failed helper run reports diagnostics under the configured timeout and heap limits.
 
 Build the helper from the repository root using a JDK 17 or newer and the pinned tla2tools 1.7.4 JAR. This version exposes INSTANCE substitutions through a package-private field, so the helper uses the `tla2sany.semantic` package. Use a new classes directory for each build.
 
@@ -153,8 +159,11 @@ The store publishes context graphs, source manifests, diagnostics and coverage
 together in a transaction. It recaptures the inputs immediately before advancing
 the head. An interrupted transaction or a changed source inventory leaves the
 previous snapshot available. Coverage can be complete, partial or unavailable.
-Retries of the same input snapshot can improve coverage, while existing batches
-at an equal or higher coverage level are preserved. Use `read_generation` when
+Retries of the same input snapshot can improve coverage. An analysis version change
+also permits replacement at equal coverage and invalidates existing cursors. Existing
+databases can be read before refresh. Older batches may lack coverage details or query scan evidence.
+Changing only the Python mapping version leaves the input snapshot and verification
+evidence identity intact. Use `read_generation` when
 consuming snapshot metadata and its batches together, so both come from the same
 read transaction.
 

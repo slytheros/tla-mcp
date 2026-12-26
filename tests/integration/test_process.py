@@ -37,8 +37,10 @@ def runner(tmp_path, body):
 
 @pytest.mark.parametrize("cancel", [True, False])
 def test_process_tree_and_queued_cancellation(tmp_path, cancel):
+    workspace = tmp_path / "Project α"
+    workspace.mkdir()
     jobs, request = runner(
-        tmp_path,
+        workspace,
         """
 import os, sys, time, signal
 from pathlib import Path

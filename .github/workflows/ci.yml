@@ -16,7 +16,7 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --locked
       - run: uv run --locked ruff check .
-      - run: uv run --locked pytest tests/unit tests/contract -v
+      - run: uv run --locked pytest tests/unit tests/contract --ignore=tests/contract/test_installation.py -v
   integration:
     runs-on: ubuntu-latest
     env:
@@ -35,5 +35,9 @@ jobs:
         run: |
           echo '936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  tools/tla2tools.jar' | sha256sum --check
           echo "TLA_MCP_JAR=${{ github.workspace }}/tools/tla2tools.jar" >> "$GITHUB_ENV"
+          classes=$(mktemp -d)
+          javac --release 17 -cp tools/tla2tools.jar -d "$classes" tools/SanyGraph.java
+          jar --create --file "$RUNNER_TEMP/sany-graph.jar" -C "$classes" .
+          echo "TLA_MCP_SANY_HELPER=$RUNNER_TEMP/sany-graph.jar" >> "$GITHUB_ENV"
       - run: uv sync --locked
-      - run: uv run --locked pytest tests/integration -v
+      - run: uv run --locked pytest tests/contract/test_installation.py tests/integration -v

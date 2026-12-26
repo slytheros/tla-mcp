@@ -10,7 +10,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from benchmarks import pilot, runner
+from benchmarks import pilot, report, runner, verification
 from benchmarks.score import BenchmarkRecord, OracleEntry, paired_metrics, score
 from benchmarks.slytheros import adapter
 from tla_mcp.main import Response
@@ -176,6 +176,10 @@ def test_real_corpus_inputs_and_oracle():
     assert [len(s.roots) for s in manifest.suites] == [36, 380, 161, 55, 90, 15, 32]
     assert len(manifest.experimental_roots) == 91
     assert manifest.suites[1].search_suites == ("communication", "lifecycle", "synchronization")
+    project = adapter.load_project(Path(root))
+    selections = verification.selections(project)
+    assert {suite: len(cases) for suite, cases in selections.items()} == {"tooling": 7, "interaction": 2}
+    assert {case["id"] for cases in selections.values() for case in cases} == {f"V{i:02}" for i in range(1, 8)}
     oracle = adapter.read_json(runner.ORACLE)
     for case in adapter.read_json(runner.TASKS / "navigation.json")["cases"]:
         entry = oracle[case["id"]]
@@ -203,13 +207,16 @@ def test_replay_index_and_query_from_record(checkout, tmp_path, monkeypatch, san
     runner.ORACLE.write_text(json.dumps(expected))
     spec = {"revision": revision, "root": str(root), "java": java, "jar": str(jar), "tlaps": str(library),
             "suite": "product", "run_id": "cold", "state": str(tmp_path / "cold"), "workers": 1,
-            "java_heap_mib": 512, "module_timeout": 30, "warm_queries": 2}
+            "java_heap_mib": 512, "module_timeout": 30, "warm_queries": 2, "coverage_audit": True}
     if sany_helper:
         spec.update(sany_helper=str(sany_helper), sany_helper_sha256=adapter.digest(sany_helper))
         with pytest.raises(ValueError, match="helper digest mismatch"):
             runner._worker({**spec, "sany_helper_sha256": "wrong", "state": str(tmp_path / "bad")})
     result = runner._worker(spec)
     assert runner._passed(result)
+    audit = result["coverage_audit"]
+    assert audit["contexts"]["models/product/Root.tla"]["bindings"] == "complete"
+    assert any(group["kind"] == "references" and group["precision"] == "token" for group in audit["groups"])
     assert result["database_bytes"] > 0 and result["query_p95_seconds"] > 0
     replay = runner._worker({**result["run"], "run_id": "replay", "state": str(tmp_path / "replay")})
     assert replay["scores"] == result["scores"]
@@ -268,3 +275,29 @@ def test_incremental_timeout_keeps_summary_and_completed_baseline():
     early = runner._summarize_incremental({**record, "completed_build": None})
     assert early["status"] == "timeout" and early["process_peak_rss_bytes"] == 200
     assert "peak_rss_bytes" not in early
+
+
+def test_report_retains_failed_build_and_rejects_changed_conditions(tmp_path):
+    spec = {"run_id": "interaction-1", "suite": "interaction", "warm_queries": 100, "probe": False, "workers": 8}
+    record = {"run": spec, "status": "timeout", "process_seconds": 120, "peak_process_tree_rss_bytes": 100,
+              "result": None, "completed_build": {"build_seconds": 30, "database_bytes": 40,
+              "coverage": {"errors": [], "contexts": {"Root.tla": {"coverage": "partial"}}}}}
+    path = tmp_path / "interaction-1.json"
+    path.write_text(json.dumps(record))
+    summary = report._run(tmp_path, "interaction", 1, ["Root.tla"], {"workers": 8}, ["S01"])
+    assert not summary["passed"] and summary["build_seconds"] == 30
+    assert "query_p95_seconds" not in summary
+    with pytest.raises(ValueError, match="Unexpected workload"):
+        report._run(tmp_path, "interaction", 1, ["Root.tla"], {"workers": 4}, ["S01"])
+
+
+def test_incremental_baseline_uses_submitted_job(monkeypatch):
+    service = Mock()
+    service.config.execution_limits.timeout_seconds = 30
+    service.submit_verification.return_value.items = [{"job_id": "new", "result": None}]
+    service.get_job_status.return_value.items = [{"job_id": "new", "result": {"outcome": "passed"}}]
+    evidence = {"job_id": "new", "freshness": "current"}
+    service.get_evidence.return_value.items = [{"job_id": "old"}, evidence]
+    monkeypatch.setattr(runner.time, "sleep", lambda _: None)
+    assert runner._baseline_evidence(service, "Root.tla", "snapshot") == evidence
+    service.get_job_status.assert_called_once_with("new")

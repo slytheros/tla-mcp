@@ -383,10 +383,13 @@ The locked focused suite passed 7 tests. The complete R3 suite passed 318 tests 
 
 Files: benchmarks/tasks/verification.json, benchmarks/README.md, docs/benchmark.md, docs/compatibility.md, examples/, tests/contract/test_installation.py, CI workflow, README.md.
 
-- [ ] Add two independent specifications, one with module instantiation and one with hierarchical proof or PlusCal-generated TLA+. Validate supported language and toolchain capabilities in a matrix. SlytherOS remains the primary workload.
-- [ ] Tests: clean wheel/CLI installation, stdio MCP discovery, independent projects with different library layouts, unsupported versions, absent tools, and portable path/cancellation behavior. Linux is the initial production target. macOS and Windows support claims require their own integration evidence.
-- [ ] Run the predeclared benchmark protocol in section 5 with a pinned corpus and fixed conditions. Report failures alongside successful runs, and capture exact hardware, SDK, model and toolchain versions. Run uv run --locked pytest -v and uv run --locked ruff check .; build/install distribution in clean environments; run configured SlytherOS acceptance controls.
-- [ ] Publish compatibility documentation, limitations and reproducible benchmark report. Packaging/release and remote repository publication require their own authorisation.
+- [x] Add two independent specifications, one with module instantiation and one with hierarchical proof or PlusCal-generated TLA+. Validate supported language and toolchain capabilities in a matrix. SlytherOS remains the primary workload.
+- [x] Tests: clean wheel/CLI installation, stdio MCP discovery, independent projects with different library layouts, unsupported versions, absent tools, and portable path/cancellation behavior. Linux is the initial production target. macOS and Windows support claims require their own integration evidence.
+- [x] Run the system benchmark in section 5 with a pinned corpus and fixed conditions. Report failures alongside successful runs and capture exact hardware, SDK and toolchain versions. Run uv run --locked pytest -v and uv run --locked ruff check .; build/install the distribution in clean environments; run configured SlytherOS acceptance controls.
+- [x] Publish compatibility documentation, limitations and reproducible benchmark report. Packaging/release and remote repository publication require their own authorisation.
+- [ ] Deferred at the user's direction. Run the paired agent pilot and record its model, budgets and session results.
+
+The [R4 benchmark report](benchmarks/README.md) records all 18 suite runs, the two incremental retries and the accepted tooling and interaction reports. The [compatibility matrix](docs/compatibility.md) records tested platforms, language features and toolchain limits.
 
 ## 5. Primary benchmark specification
 
@@ -449,6 +452,8 @@ Measure semantic oracle precision and recall, index cold-build wall time, warm q
 Execute three independent cold runs per corpus, resetting the cache between runs. Warm measurements use three separate sessions of 100 predeclared queries. Measure wall time with a monotonic clock and peak process-tree memory with the same instrument for every condition. Report median and per-run range, then per-session p95 for warm queries. Keep setup, startup and tool errors separately. No result is assumed until the workload is run.
 
 ### Paired agent benchmark
+
+Deferred at the user's direction. The paired pilot and its follow-up require a separate run. The [R4 report](benchmarks/README.md) covers the system workload and verification controls.
 
 Decision: does the server improve correct task completion and context efficiency compared with ordinary repository navigation and existing local formal tools?
 

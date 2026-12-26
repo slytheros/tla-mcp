@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "revision": "bcc5761c9ecbc2d6e77331b2d371c8dbe5b09465",
+  "cases": [
+    {"id": "V01", "suite": "tooling", "case": "model-positive", "kind": "model", "module": "Counter", "config": "Counter.cfg", "property": "TypeOK", "expect": "pass"},
+    {"id": "V02", "suite": "tooling", "case": "model-false", "kind": "model", "module": "Counter", "config": "FalseInvariant.cfg", "property": "AlwaysZero", "expect": "invariant"},
+    {"id": "V03", "suite": "tooling", "case": "proof-positive", "kind": "prove", "module": "ProofPositive", "expect": "pass"},
+    {"id": "V04", "suite": "tooling", "case": "proof-false", "kind": "prove", "module": "FalseProof", "expect": "false-proof"},
+    {"id": "V05", "suite": "tooling", "case": "proof-omitted", "kind": "prove", "module": "OmittedProof", "expect": "omitted"},
+    {"id": "V05", "suite": "tooling", "case": "proof-missing", "kind": "prove", "module": "MissingProof", "expect": "missing"},
+    {"id": "V06", "suite": "tooling", "case": "prove-empty-selection", "kind": "prove", "module": "StandardPositive", "line": 10000, "expect": "empty"},
+    {"id": "V07", "suite": "interaction", "case": "prove-receivechronologyproof", "kind": "prove", "module": "ReceiveChronologyProof", "expect": "pass"},
+    {"id": "V07", "suite": "interaction", "case": "model-receivebeforecutoff", "kind": "model", "module": "ReceiveFinite", "config": "ReceiveBeforeCutoff.cfg", "expect": "pass"}
+  ]
+}

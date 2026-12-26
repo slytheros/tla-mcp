@@ -43,6 +43,7 @@ class PreparedSemanticAnalyzer(Protocol):
 class CacheEntry:
     completeness: Completeness
     input_digests: tuple[tuple[str, str], ...]
+    analysis_version: int = 0
 
 
 class IndexStore(Protocol):
@@ -128,10 +129,13 @@ def _rebase(batch: AnalysisBatch, snapshot: Snapshot) -> AnalysisBatch:
     def optional(identity: str | None) -> str | None:
         return ids[identity] if identity is not None else None
 
-    symbols = tuple(replace(s, sid=ids[s.id], instance_id=optional(s.instance_id)) for s in batch.symbols)
+    symbols = tuple(replace(s, sid=ids[s.id], instance_id=optional(s.instance_id),
+                            instance_path=tuple(ids[site] for site in s.instance_path),
+                            origin_id=optional(s.origin_id)) for s in batch.symbols)
     edges = tuple(sorted(
         (replace(e, source_id=ids[e.source_id], target_id=ids[e.target_id]) for e in batch.edges),
-        key=lambda e: (e.source_id, e.target_id, e.kind, str(e.span), e.detail or "", e.span_kind or ""),
+        key=lambda e: (e.source_id, e.target_id, e.kind, str(e.span), e.detail or "", e.span_kind or "",
+                       e.occurrence or 0, str(e.application_span)),
     ))
     instances = tuple(replace(
         instance,
@@ -147,13 +151,19 @@ def _rebase(batch: AnalysisBatch, snapshot: Snapshot) -> AnalysisBatch:
         proof, theorem_sid=ids[proof.theorem_sid],
         root_by_facts=tuple(replace(ref, target_id=optional(ref.target_id)) for ref in proof.root_by_facts),
         root_by_defs=tuple(replace(ref, target_id=optional(ref.target_id)) for ref in proof.root_by_defs),
+        directives=tuple(replace(ref, target_id=optional(ref.target_id)) for ref in proof.directives),
         steps=tuple(replace(
             step, symbol_id=optional(step.symbol_id),
             facts=tuple(replace(ref, target_id=optional(ref.target_id)) for ref in step.facts),
             defs=tuple(replace(ref, target_id=optional(ref.target_id)) for ref in step.defs),
         ) for step in proof.steps),
     ) for proof in batch.proofs)
-    return replace(batch, snapshot_id=snapshot.id, symbols=symbols, edges=edges, instances=instances, proofs=proofs)
+    gaps = None if batch.graph_gaps is None else tuple(
+        replace(gap, owner_id=optional(gap.owner_id), target_id=optional(gap.target_id))
+        for gap in batch.graph_gaps
+    )
+    return replace(batch, snapshot_id=snapshot.id, symbols=symbols, edges=edges, instances=instances, proofs=proofs,
+                   graph_gaps=gaps)
 
 
 def _analyse_and_stage(analyse: Callable, stage: Callable, context: ResolutionContext,
@@ -192,9 +202,11 @@ class SemanticIndex:
         # Reused batches are restated from the previous generation rather than re-analysed.
         reused: list[ResolutionContext] = []
         pending: list[ResolutionContext] = []
+        version = getattr(self.analyzer, "analysis_version", None)
         for context in contexts:
             cached = previous_batches.get(context.id)
-            if previous and cached and _can_reuse(config, context, previous, snapshot, cached):
+            if (previous and cached and (version is None or cached.analysis_version == version)
+                    and _can_reuse(config, context, previous, snapshot, cached)):
                 if progress is not None:
                     progress(f"Reusing {context.root_module}", len(reused), total)
                 reused.append(context)

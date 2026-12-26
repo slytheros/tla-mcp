@@ -1,0 +1,2 @@
+source_roots = ["spec"]
+module_search_paths = ["policies", "fallback"]

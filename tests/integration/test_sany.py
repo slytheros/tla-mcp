@@ -98,6 +98,9 @@ def test_named_instances_and_default_substitutions(config):
     b = symbol(batch, "DefaultInstance!Explicit!Count")
     assert a.id != b.id and a.instance_id == implicit.iid and b.instance_id == explicit.iid
     assert a.span.path == b.span.path == "DefaultInstance.tla"
+    if config.toolchain.sany_helper:
+        assert a.origin_id == b.origin_id == symbol(batch, "Counter!Count").id
+        assert batch.coverage_details.instances == "complete"
     assert not any(e.source_id == a.id and e.target_id == value.id and e.kind == "references" for e in batch.edges)
     assert any(e.source_id == implicit.iid and e.target_id == value.id and e.span_kind == "generated"
                for e in batch.edges)
@@ -266,6 +269,7 @@ def test_capped_reference_coverage(config):
     batch = sany.SanyAdapter(config, max_body_references=0).analyse(context, snapshot)
     assert batch.completeness == "partial"
     assert any(d.code == "body_references_dropped" for d in batch.diagnostics)
+    assert batch.coverage_details.bindings == "partial"
 
 
 def test_nested_instance_coverage_is_explicit(config):
@@ -279,6 +283,7 @@ def test_nested_instance_coverage_is_explicit(config):
     assert batch.completeness == "partial"
     assert symbol(batch, "NestedInstance!LocalInstance!Count").instance_id is None
     assert any("full instance context" in d.message for d in batch.diagnostics)
+    assert batch.coverage_details.instances == "partial"
 
 
 def test_simple_explicit_bindings_complete(config):
@@ -313,3 +318,139 @@ def test_unnamed_theorem_and_qed_keep_their_own_citations(config):
     assert any(e.source_id == anonymous.id and e.target_id == claim.id and e.kind == "cites"
                for e in batch.edges)
     assert not any(d.code == "unresolved_reference" for d in batch.diagnostics)
+
+
+def test_repeated_def_uses_keep_both_locations(config):
+    (config.root / "Repeated.tla").write_text(
+        "---- MODULE Repeated ----\n"
+        "X == TRUE\n"
+        "THEOREM Claim == X BY ONLY TRUE DEF X, (* X, ignored *)\n"
+        "\tX\n"
+        "====\n"
+    )
+    batch = analyse(config, "Repeated.tla")
+    claim = symbol(batch, "Repeated!Claim")
+    spans = [SourceSpan("Repeated.tla", 3, 37, 3, 38), SourceSpan("Repeated.tla", 4, 9, 4, 10)]
+    edges = [edge for edge in batch.edges if edge.source_id == claim.id and edge.kind == "expands"]
+    assert [edge.span for edge in edges] == spans
+    assert [edge.occurrence for edge in edges] == [0, 1]
+    assert all(edge.target_id == symbol(batch, "Repeated!X").id for edge in edges)
+    proof, = batch.proofs
+    assert [ref.span for ref in proof.root_by_defs] == spans
+    assert batch.coverage_details.missing_edges == 0
+
+
+@pytest.mark.parametrize("sany_helper", ["java"], indirect=True)
+def test_operator_child_locations_and_instance_members(config):
+    (config.root / "Shape.tla").write_text(
+        "---- MODULE Shape ----\n"
+        "EXTENDS Naturals\n"
+        "A(v) == INSTANCE Counter WITH MaxValue <- v\n"
+        "VARIABLE x\n"
+        "Check(y) == (x' = y) /\\ ~(y = 1) /\\ (x = 2)\n"
+        "Access == <<x, x>>[1] = [a |-> x].a\n"
+        "Test == A(2)!Count\n"
+        "Call == A(2)!Increment(3)\n"
+        "====\n"
+    )
+    batch = analyse(config, "Shape.tla")
+    assert batch.completeness != "unavailable", batch.diagnostics
+    source = (config.root / "Shape.tla").read_text().splitlines()
+    names = {s.id: s.name for s in batch.symbols}
+    sites = {}
+    for edge in batch.edges:
+        if not edge.span or edge.span.path != "Shape.tla" or not edge.application_span:
+            continue
+        assert edge.span_kind == "token"
+        span = edge.span
+        sites[span.start_line, span.start_column] = (names[edge.target_id],
+                                                     source[span.start_line - 1][span.start_column - 1:span.end_column - 1])
+    assert sites[5, 15] == ("'", "'")
+    assert sites[5, 17] == ("=", "=")
+    assert sites[5, 22] == (r"\land", "/\\")
+    assert sites[5, 25] == (r"\lnot", "~")
+    assert sites[5, 29] == ("=", "=")
+    assert sites[6, 19] == ("$FcnApply", "[")
+    assert sites[6, 34] == ("$RcdSelect", ".")
+    assert sites[7, 14] == ("A!Count", "Count")
+    assert sites[8, 14] == ("A!Increment", "Increment")
+
+
+@pytest.mark.parametrize("sany_helper", ["java"], indirect=True)
+def test_proof_selector_and_separate_directive_sites(config):
+    (config.root / "Selector.tla").write_text(
+        "---- MODULE Selector ----\n"
+        "X == TRUE\n"
+        "THEOREM Claim == TRUE\n"
+        "<1> USE DEF X\n"
+        "<1> HIDE DEF X\n"
+        "<1>5. \\A value : value = value BY TRUE\n"
+        "<1>7. TRUE BY ONLY <1>5!(TRUE),TRUE\n"
+        "<1> QED BY <1>7 DEF X\n"
+        "====\n"
+    )
+    batch = analyse(config, "Selector.tla")
+    proof, = batch.proofs
+    assert [ref.span.start_line for ref in proof.directives] == [4, 5]
+    assert not proof.root_by_defs
+    assert proof.steps[-1].defs[0].span.start_line == 8
+    target = symbol(batch, "Selector!<1>5")
+    owner = symbol(batch, "Selector!<1>7")
+    edge, = [edge for edge in batch.edges if edge.source_id == owner.id and edge.target_id == target.id]
+    assert edge.kind == "cites" and edge.span_kind == "token"
+    assert edge.span == SourceSpan("Selector.tla", 7, 20, 7, 24)
+    assert edge.application_span == SourceSpan("Selector.tla", 7, 20, 7, 31)
+
+
+@pytest.mark.parametrize("sany_helper", ["java"], indirect=True)
+def test_instance_selectors_and_projected_bindings(config):
+    from tla_mcp.queries import SemanticQueries
+
+    (config.root / "Origin.tla").write_text(
+        "---- MODULE Origin ----\n"
+        "CONSTANT C\n"
+        "Read == C\n"
+        "THEOREM Witness == \\A x : x = x BY TRUE\n"
+        "====\n"
+    )
+    (config.root / "Middle.tla").write_text(
+        "---- MODULE Middle ----\n"
+        "CONSTANT C\n"
+        "Inner == INSTANCE Origin\n"
+        "====\n"
+    )
+    (config.root / "Copies.tla").write_text(
+        "---- MODULE Copies ----\n"
+        "CONSTANT A, B\n"
+        "First == INSTANCE Origin WITH C <- A\n"
+        "Second == INSTANCE Origin WITH C <- B\n"
+        "Outer == INSTANCE Middle WITH C <- A\n"
+        "THEOREM Result == TRUE\n"
+        "<1>1. First!Witness!(A) BY TRUE\n"
+        "<1>2. Second!Witness!(B) BY TRUE\n"
+        "<1> QED BY TRUE\n"
+        "====\n"
+    )
+    batch = analyse(config, "Copies.tla")
+    assert batch.graph_gaps is not None
+    nested = symbol(batch, "Copies!Outer!Inner!Read")
+    assert nested.origin_id == symbol(batch, "Origin!Read").id
+    sites = {i.iid: i.name for i in batch.instances}
+    assert [sites[i] for i in nested.instance_path] == ["Outer", "Inner"]
+    contexts, snapshot = capture_workspace(config)
+    context = next(c for c in contexts if c.root_module == "Copies.tla")
+    store = sqlite_store.SQLiteStore(config)
+    store.replace_snapshot(snapshot, tuple(analyse(config, c.root_module) for c in contexts))
+    queries = SemanticQueries(store)
+    for name, value, line in [("First", "A", 7), ("Second", "B", 8)]:
+        witness = symbol(batch, f"Copies!{name}!Witness")
+        edge, = [e for e in batch.edges if e.target_id == witness.id and e.kind == "references"]
+        assert edge.span_kind == "token" and edge.span.start_line == line
+        assert edge.application_span.start_column < edge.span.start_column
+        page = queries.navigate(snapshot.id, f"Copies!{name}!Read", "dependencies", context.id,
+                                depth=1, edge_kind="references")
+        assert [item.target.name for item in page.items] == [value]
+        assert page.items[0].edge.detail == "instance_projection"
+        assert page.query_coverage.status == "partial"
+    page = queries.navigate(snapshot.id, "Copies!Result", "dependencies", context.id, depth=1, edge_kind="cites")
+    assert page.query_coverage.status == "complete" and not page.items

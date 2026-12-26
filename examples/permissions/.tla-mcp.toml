@@ -1,0 +1,2 @@
+source_roots = ["checks"]
+module_search_paths = ["shared/rules"]

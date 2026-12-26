@@ -62,10 +62,18 @@ def test_stdio_cli_parity(launch):
             await call('workspace_status', {}, ['status'])
             indexed = await call('refresh_index', {}, ['index'])
             assert indexed['snapshot_id']
+            assert set(indexed['coverage_details']) == set(indexed['context_ids'])
+            assert all(d['bindings'] == 'complete' for d in indexed['coverage_details'].values())
             definition = await call('get_definition', {'selector': 'Tiny!X'}, ['definition', 'Tiny!X'])
             symbol, = definition['items']
             assert symbol['qualified_name'] == 'Tiny!X'
             assert symbol['id']
+            concise = await call('get_dependencies', {'selector': 'Tiny!Claim', 'depth': 1,
+                                                       'edge_kind': 'cites', 'concise': True},
+                                 ['dependencies', 'Tiny!Claim', '--depth', '1', '--edge-kind', 'cites', '--concise'])
+            assert concise['query_coverage']['edge_kind'] == 'cites'
+            assert concise['query_coverage']['status'] == ('complete' if '--sany-helper' in launch else 'unknown')
+            assert not concise['coverage_details'] and not concise['items']
             await call('search_symbols', {'text': 'X'}, ['search', 'X'])
             candidates = await call('get_dependencies', {'selector': 'X', 'limit': 1},
                                     ['dependencies', 'X', '--limit', '1'])

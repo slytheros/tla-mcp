@@ -6,6 +6,7 @@ from tla_mcp.adapters.sqlite_store import SQLiteStore
 from tla_mcp.domain import (
     AnalysisBatch,
     Completeness,
+    CoverageGap,
     Diagnostic,
     Edge,
     EdgeKind,
@@ -60,6 +61,8 @@ def graph(tmp_path):
 def test_ambiguous_lookup_preserves_context_and_source(graph):
     queries, snapshot, a, b, *_ = graph
     result = queries.definition(snapshot.id, 'Same')
+    assert result.query_coverage.status == 'unknown'
+    assert 'ambiguous_selector' in result.query_coverage.reasons
     assert {s.qualified_name for s in result.items} == {'A!Same', 'B!Same'}
     assert any(d.code == 'ambiguous_selector' for d in result.diagnostics)
     assert dict(result.context_coverage) == {a.id: Completeness.PARTIAL, b.id: Completeness.COMPLETE}
@@ -71,12 +74,53 @@ def test_ambiguous_lookup_preserves_context_and_source(graph):
     assert queries.definition(snapshot.id, 'missing').items == ()
 
 
+def test_evidence_scopes_forward_and_reverse_queries(graph):
+    queries, snapshot, a, b, store, batches = graph
+    old = queries.navigate(snapshot.id, "Other", "references", a.id, depth=1)
+    assert old.query_coverage.status == "unknown"
+    assert "scan_evidence_unavailable" in old.query_coverage.reasons
+    gaps = (CoverageGap("dropped_reference", "Final", "Consumer", EdgeKind.CITES),
+            CoverageGap("dropped_reference", "Goal", "Final", EdgeKind.CITES))
+    store.replace_snapshot(snapshot, (replace(batches[0], graph_gaps=gaps, analysis_version=2),
+                                      replace(batches[1], graph_gaps=(), analysis_version=2)))
+    assert store.read_batch(snapshot.id, a.id).graph_gaps == gaps
+    citation = queries.navigate(snapshot.id, "Goal", "dependencies", a.id, depth=1, edge_kind="cites")
+    assert citation.query_coverage.status == "partial"
+    assert citation.query_coverage.reasons == ("dropped_reference",)
+    assert [item.edge.kind for item in citation.items] == [EdgeKind.CITES]
+    expansion = queries.navigate(snapshot.id, "Goal", "dependencies", a.id, depth=1, edge_kind="expands")
+    assert expansion.query_coverage.status == "complete"
+    missing = queries.navigate(snapshot.id, "Final", "references", a.id, depth=1)
+    assert not missing.items and missing.query_coverage.status == "partial"
+    known = queries.navigate(snapshot.id, "second-same", "references", b.id, depth=1)
+    assert not known.items and known.query_coverage.status == "complete"
+    # A possible consumer need not appear anywhere in the observed reverse graph.
+    skipped = replace(batches[1], graph_gaps=(CoverageGap("skipped_instance_body", "second-same"),),
+                      analysis_version=3)
+    store.replace_snapshot(snapshot, (batches[0], skipped))
+    reverse = queries.navigate(snapshot.id, "second-same", "references", b.id, depth=1)
+    assert not reverse.items and reverse.query_coverage.reasons == ("skipped_instance_body",)
+    assert reverse.query_coverage.status == "partial"
+
+
+def test_direct_edge_filter_is_bound_to_cursor(graph):
+    queries, snapshot, a, *_ = graph
+    page = queries.navigate(snapshot.id, "Goal", "dependencies", a.id, depth=1, limit=1)
+    assert "page_limit" in page.query_coverage.reasons
+    with pytest.raises(ValueError, match="cursor"):
+        queries.navigate(snapshot.id, "Goal", "dependencies", a.id, depth=1, limit=1,
+                         cursor=page.next_cursor, edge_kind="cites")
+    with pytest.raises(ValueError, match="direct"):
+        queries.navigate(snapshot.id, "Goal", "dependencies", a.id, depth=2, edge_kind="cites")
+
+
 def test_search_ranking_and_cursor_binding(graph):
     queries, snapshot, _, _, store, batches = graph
     first = queries.search(snapshot.id, 'Same', limit=1)
     assert first.page_truncated and first.next_cursor
     second = queries.search(snapshot.id, 'Same', limit=1, cursor=first.next_cursor)
     assert second.items != first.items and not second.next_cursor
+    assert "previous_page" in second.query_coverage.reasons
     assert [s.name for s in queries.search(snapshot.id, 'useful invariant').items] == ['Goal']
     assert queries.search(snapshot.id, '" OR *').items == ()
     with pytest.raises(ValueError, match='cursor'):

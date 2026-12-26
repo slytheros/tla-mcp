@@ -17,8 +17,10 @@ def test_unindexed_status_and_disabled_refresh(tmp_path):
     refreshed = service.refresh_index()
     assert refreshed.snapshot_id == status.current_snapshot_id
     assert refreshed.completeness == 'unavailable'
+    assert refreshed.coverage_details[refreshed.context_ids[0]].bindings == 'unavailable'
     assert any(d['code'] == 'frontend_unavailable' for d in refreshed.diagnostics)
     assert json.loads(json.dumps(asdict(service.search_symbols('X'))))['items'] == []
+    assert service.get_definition('X').query_coverage.status == 'unknown'
     (tmp_path / 'Tiny.tla').write_text('---- MODULE Tiny ----\nX == FALSE\n====\n')
     result = service.search_symbols('X')
     assert result.stale
@@ -35,6 +37,7 @@ def test_status_keeps_published_context_and_historical_snapshot(tmp_path):
     (source_root / 'Old.tla').rename(source_root / 'New.tla')
     status = service.workspace_status()
     assert status.stale
+    assert 'stale_snapshot' in service.get_definition('Old!X').query_coverage.reasons
     assert status.items == refreshed.items
     assert {item['context_id'] for item in status.items} == set(status.context_ids)
     source_root.rename(tmp_path / 'moved')

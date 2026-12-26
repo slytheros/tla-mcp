@@ -131,6 +131,9 @@ class Symbol:
     visibility: str | None = None
     statement: str | None = None
     comments: str | None = None
+    # An instantiated symbol keeps its own identity and points to its source declaration.
+    origin_id: str | None = None
+    instance_path: tuple[str, ...] = ()
 
     @property
     def id(self) -> str:
@@ -160,6 +163,8 @@ class Symbol:
             visibility=d.get("visibility"),
             statement=d.get("statement"),
             comments=d.get("comments"),
+            origin_id=d.get("origin_id"),
+            instance_path=tuple(d.get("instance_path", ())),
         )
 
 
@@ -176,6 +181,8 @@ class Reference:
     module: str
     span: SourceSpan | None = None
     role: str = "use"
+    token_span: SourceSpan | None = None
+    occurrence: int | None = None
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Reference:
@@ -191,6 +198,8 @@ class Reference:
             module=d["module"],
             span=SourceSpan.from_dict(span) if span else None,
             role=d.get("role", "use"),
+            token_span=SourceSpan.from_dict(d["token_span"]) if d.get("token_span") else None,
+            occurrence=d.get("occurrence"),
         )
 
 
@@ -296,6 +305,7 @@ class DefRef:
     #: Enclosing BY clause when the exporter omits the DEF occurrence location.
     clause_span: SourceSpan | None = None
     target_id: str | None = None
+    occurrence: int | None = None
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> DefRef:
@@ -308,6 +318,7 @@ class DefRef:
             span=SourceSpan.from_dict(span) if span else None,
             clause_span=SourceSpan.from_dict(clause_span) if clause_span else None,
             target_id=d.get("target_id"),
+            occurrence=d.get("occurrence"),
         )
 
 
@@ -362,6 +373,8 @@ class ProofOutline:
     root_by_defs: tuple[DefRef, ...] = ()
     has_proof_block: bool = False
     root_by_only: bool = False
+    # USE/HIDE clauses belong to the enclosing proof, separately from BY.
+    directives: tuple[DefRef, ...] = ()
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> ProofOutline:
@@ -373,6 +386,7 @@ class ProofOutline:
             root_by_defs=tuple(DefRef.from_dict(x) for x in d.get("root_by_defs", ())),
             has_proof_block=bool(d.get("has_proof_block", False)),
             root_by_only=bool(d.get("root_by_only", False)),
+            directives=tuple(DefRef.from_dict(x) for x in d.get("directives", ())),
         )
 
 
@@ -456,6 +470,9 @@ class AnalysisResult:
     extends: tuple[ExtendsEdge, ...] = ()
     diagnostics: tuple[Diagnostic, ...] = ()
     stats: dict[str, Any] = None  # type: ignore[assignment]
+    scanned_owners: tuple[str, ...] | None = None
+    dropped_uses: tuple[tuple[str, str, RefKind], ...] = ()
+    instance_wrappers: dict[str, tuple[SourceSpan, ...]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.stats is None:
@@ -474,6 +491,10 @@ class AnalysisResult:
             extends=tuple(ExtendsEdge.from_dict(e) for e in d.get("extends", ())),
             diagnostics=tuple(Diagnostic.from_dict(x) for x in d.get("diagnostics", ())),
             stats=dict(d.get("stats") or {}),
+            scanned_owners=tuple(d["scanned_owners"]) if d.get("scanned_owners") is not None else None,
+            dropped_uses=tuple((owner, target, RefKind(kind)) for owner, target, kind in d.get("dropped_uses", ())),
+            instance_wrappers={uid: tuple(SourceSpan.from_dict(site) for site in sites)
+                               for uid, sites in d.get("instance_wrappers", {}).items()},
         )
 
 
@@ -530,6 +551,25 @@ class Completeness(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
+class CoverageDetails:
+    """Coverage within the supported semantic graph, independent of query bounds."""
+
+    bindings: Completeness
+    locations: Completeness
+    instances: Completeness
+    token_edges: int = 0
+    application_edges: int = 0
+    missing_edges: int = 0
+    instance_count: int = 0
+    instance_gaps: int = 0
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> CoverageDetails:
+        return cls(**{**data, "bindings": Completeness(data["bindings"]),
+                      "locations": Completeness(data["locations"]), "instances": Completeness(data["instances"])})
+
+
+@dataclass(frozen=True, slots=True)
 class Snapshot:
     id: str
     workspace_id: str
@@ -567,6 +607,8 @@ class Edge:
     span: SourceSpan | None = None
     detail: str | None = None
     span_kind: str | None = None
+    application_span: SourceSpan | None = None
+    occurrence: int | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Edge:
@@ -575,7 +617,24 @@ class Edge:
             provenance=Provenance(data["provenance"]),
             span=SourceSpan.from_dict(data["span"]) if data["span"] else None,
             detail=data["detail"], span_kind=data["span_kind"],
+            application_span=SourceSpan.from_dict(data["application_span"]) if data.get("application_span") else None,
+            occurrence=data.get("occurrence"),
         )
+
+
+@dataclass(frozen=True, slots=True)
+class CoverageGap:
+    """A missing relationship, with unknown endpoints left open."""
+
+    reason: str
+    owner_id: str | None = None
+    target_id: str | None = None
+    kind: EdgeKind | None = None
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> CoverageGap:
+        return cls(data["reason"], data.get("owner_id"), data.get("target_id"),
+                   EdgeKind(data["kind"]) if data.get("kind") else None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -591,6 +650,10 @@ class AnalysisBatch:
     completeness: Completeness = Completeness.UNAVAILABLE
     instances: tuple[ModuleInstance, ...] = ()
     proofs: tuple[ProofOutline, ...] = ()
+    coverage_details: CoverageDetails | None = None
+    analysis_version: int = 0
+    # A completed scan may have no gaps. Older exporters supply no scan evidence.
+    graph_gaps: tuple[CoverageGap, ...] | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> AnalysisBatch:
@@ -604,6 +667,10 @@ class AnalysisBatch:
             completeness=Completeness(data["completeness"]),
             instances=tuple(ModuleInstance.from_dict(instance) for instance in data["instances"]),
             proofs=tuple(ProofOutline.from_dict(proof) for proof in data["proofs"]),
+            coverage_details=CoverageDetails.from_dict(data["coverage_details"]) if data.get("coverage_details") else None,
+            analysis_version=data.get("analysis_version", 0),
+            graph_gaps=(tuple(CoverageGap.from_dict(g) for g in data["graph_gaps"])
+                        if data.get("graph_gaps") is not None else None),
         )
 
 
@@ -623,6 +690,18 @@ class TraversalItem:
 
 
 @dataclass(frozen=True, slots=True)
+class QueryCoverage:
+    """Coverage of the requested operation within the page's context IDs."""
+
+    operation: str
+    subject: str
+    status: str
+    reasons: tuple[str, ...] = ()
+    depth: int | None = None
+    edge_kind: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class QueryPage[T]:
     """Versioned query result with independent coverage and traversal limits."""
 
@@ -636,3 +715,5 @@ class QueryPage[T]:
     page_truncated: bool = False
     depth_truncated: bool = False
     schema_version: int = SCHEMA_VERSION
+    coverage_details: dict[str, CoverageDetails] = field(default_factory=dict)
+    query_coverage: QueryCoverage | None = None

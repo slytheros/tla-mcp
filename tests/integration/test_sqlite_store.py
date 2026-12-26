@@ -286,6 +286,44 @@ def test_same_snapshot_retry_improves_coverage_without_downgrade(setup):
     assert graph == batches
 
 
+def test_analysis_upgrade_refreshes_legacy_graph_and_invalidates_cursor(tmp_path):
+    from tla_mcp.queries import SemanticQueries
+
+    (tmp_path / "Tiny.tla").write_text("---- MODULE Tiny ----\nValue == TRUE\n====\n")
+    config = WorkspaceConfig(tmp_path)
+    store = SQLiteStore(config)
+    context, = discover(config)
+    snapshot = capture(config, (context,))
+    symbols = tuple(Symbol(name, name, SymbolKind.OPERATOR, "Shared", "Tiny", context_id=context.id)
+                    for name in ("A", "B"))
+    old = AnalysisBatch(context.id, snapshot.id, symbols=symbols, input_digests=snapshot.source_digests,
+                        completeness=Completeness.PARTIAL)
+    store.replace_snapshot(snapshot, (old,))
+    with sqlite3.connect(store.path) as db:
+        db.execute("DROP TABLE context_analysis")
+        db.execute("DROP TABLE edge_sites")
+    reopened = SQLiteStore(config)
+    queries = SemanticQueries(reopened)
+    before = queries.definition(snapshot.id, "Shared", limit=1)
+    assert not before.coverage_details
+    assert before.next_cursor
+
+    class Upgraded:
+        analysis_version = 1
+
+        def analyse(self, context, snapshot):
+            return replace(old, analysis_version=self.analysis_version,
+                           symbols=tuple(replace(s, statement="updated") for s in symbols))
+
+    assert SemanticIndex(Upgraded(), reopened).refresh(config).id == snapshot.id
+    assert reopened.read_batch(snapshot.id, context.id).analysis_version == 1
+    assert queries.definition(snapshot.id, "A").items[0].statement == "updated"
+    with pytest.raises(ValueError, match="cursor"):
+        queries.definition(snapshot.id, "Shared", limit=1, cursor=before.next_cursor)
+    reopened.replace_snapshot(snapshot, (old,))
+    assert reopened.read_batch(snapshot.id, context.id).analysis_version == 1
+
+
 def test_direct_store_rejects_stale_snapshot(setup):
     config, store, generation = setup
     first, batches = generation()

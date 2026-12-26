@@ -1,6 +1,6 @@
 # CLI and MCP tools
 
-The CLI and stdio MCP server use the same semantic index, queries and verification jobs. Start each process with one approved workspace and its toolchain configuration. The server exposes thirteen tools and writes JSON-RPC messages to stdout. Logs use stderr.
+The CLI and stdio MCP server use the same semantic index, queries and verification jobs. Start each process with one approved workspace and its toolchain configuration. The server exposes fifteen tools and writes JSON-RPC messages to stdout. Logs use stderr.
 
 ## Launch configuration
 
@@ -73,15 +73,36 @@ All seven query tools accept these optional arguments, with corresponding CLI fl
 
 Dependencies and impact also accept `depth` (`--depth`), 1–8, default 2. References are always direct. Continue a paginated result using the same tool, snapshot, selector or text, context and bounds. A change in coverage for that snapshot also invalidates its cursors.
 
+For direct dependencies, set `depth=1` and optionally `edge_kind` (`--edge-kind`) to `cites`, `expands` or `references`. This filters the graph before pagination and scopes the coverage claim to that relationship. Include the same filter when continuing a page.
+
+Search, definition, references, dependencies and impact accept `concise=true` (`--concise`). This retains the result items, context IDs, freshness, query coverage, limits and actionable query diagnostics. It omits the detailed context counters and routine frontend diagnostics. Use workspace status for the full diagnostics.
+
+For example, to inspect the direct citations in one resolution context, use the shared launch arguments and the context ID from workspace status.
+
+```sh
+uv run --locked tla-mcp "${args[@]}" dependencies 'ReceiveChronologyProof!PreserveChronology' \
+  --context-id "$context_id" --depth 1 --edge-kind cites --concise
+```
+
 ## Versioned result envelope
 
 Structured MCP content and JSON text fallback contain the same payload as the CLI. Each payload contains these fields.
 
 - `schema_version` (1), `workspace_id`, `snapshot_id`, and `current_snapshot_id`. A missing index has a null `snapshot_id`; an unavailable current capture has a null `current_snapshot_id`.
 - `completeness` (`complete`, `partial`, `unavailable`), `context_ids`, and `context_coverage` (pairs of context ID and coverage). Completeness applies to the indexed scope.
+- `query_coverage` reports the operation, subject, depth, optional edge kind, status and reason codes for the five navigation tools above. The scope is the returned `context_ids`. Other operations return null.
+- `coverage_details` maps each analysed context ID to independent `bindings`, `locations` and `instances` statuses. The counts `token_edges`, `application_edges` and `missing_edges` cover ordinary references, citations and DEF expansions, excluding substitution-value edges. `instance_count` counts instance sites. `instance_gaps` counts missing owners, paths or origin links. The map is empty for non-navigation responses and omits older contexts until refresh.
 - `stale`, which is true if indexed and current input identities differ, false if they match, and null if either is unavailable. Diagnostics report stale or unavailable freshness. Historical and stale pages retain their indexed data.
 - `items`, which contain symbol records (including `id`, `qualified_name`, declaration span and context) for search, definition and ambiguous graph selections. Graph items contain `edge`, `source`, `target` and `distance`. Status and refresh items describe published contexts with their root-module paths, or discovered contexts before the first index.
 - `diagnostics`, `next_cursor`, `page_truncated` and `depth_truncated`. Page and traversal limits are independent of semantic coverage.
+
+### Reading query coverage
+
+- `complete` means the selected operation has scan evidence for its scope, with no relevant gaps or page or depth limits. An empty result supports absence within that indexed scope. Check the requested relationship and context before drawing a wider conclusion.
+- `partial` means the answer has a known limitation. For example, `skipped_instance_body` can affect reverse searches even when the missing consumer is absent from the result. A forward search considers the owners it expanded. A dropped edge with a known target affects reverse searches for that target. Unlocalized gaps apply to the entire selected scope.
+- `unknown` means the query could not establish coverage. Examples include ambiguous selectors, unavailable scan evidence, historical snapshots and failed freshness checks. Older databases and the XML reader lack the scan markers. Refresh with the version 3 helper to collect them.
+
+Check each result's `provenance` and `span_kind` for the reliability and precision of that match. A reference can have a resolved target and an application range that is sufficient to read the expression. An unrelated range does not affect a direct citation search. A conservative dependency can still be useful even when the search is partial. A continuation page reports `previous_page` because it contains only part of the answer.
 
 The frontend records source locations as one-based lines and columns with exclusive end positions. Graph edges retain their semantic kind, provenance and occurrence-span precision. R1 includes explicit proof citations and definition expansion, with conservative dependency implications identified separately. See [configuration and navigation](configuration.md#semantic-navigation) for the detailed graph semantics.
 

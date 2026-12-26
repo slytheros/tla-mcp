@@ -20,6 +20,8 @@ class BenchmarkRecord:
     pair_id: str | None = None
     detail: str | None = None
     coverage: str | None = None
+    query_coverage: dict | None = None
+    response_bytes: int | None = None
 
 
 @dataclass(frozen=True)

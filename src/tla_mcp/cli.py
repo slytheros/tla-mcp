@@ -56,6 +56,11 @@ def parser() -> argparse.ArgumentParser:
         command = commands.add_parser(name)
         command.add_argument('text' if name == 'search' else 'selector')
         command.add_argument('--snapshot-id')
+        if name in ('search', 'definition', 'references', 'dependencies', 'impact'):
+            command.add_argument('--concise', action='store_true', help='Show query coverage without context details')
+        if name == 'dependencies':
+            command.add_argument('--edge-kind', choices=['cites', 'expands', 'references'],
+                                 help='Limit direct dependencies to this relationship (use --depth 1)')
         command.add_argument('--context-id')
         if name == 'proof-context':
             command.add_argument('--job-id')
@@ -123,6 +128,10 @@ def main(argv: list[str] | None = None) -> int:
                        'limit': args.limit, 'cursor': args.cursor}
             if args.command in ('dependencies', 'impact'):
                 options['depth'] = args.depth
+            if args.command == 'dependencies':
+                options['edge_kind'] = args.edge_kind
+            if hasattr(args, 'concise'):
+                options['concise'] = args.concise
             if args.command == 'proof-context':
                 options['job_id'] = args.job_id
             response = operations[args.command](getattr(args, 'text', None) if args.command == 'search'

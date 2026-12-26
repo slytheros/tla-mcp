@@ -18,6 +18,8 @@ from tla_mcp.config import contained_path, validate_config
 from tla_mcp.domain import (
     AnalysisBatch,
     Completeness,
+    CoverageDetails,
+    CoverageGap,
     Diagnostic,
     Edge,
     EdgeKind,
@@ -72,6 +74,15 @@ CREATE TABLE IF NOT EXISTS context_inputs (
     path TEXT NOT NULL,
     PRIMARY KEY (context_key, path)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS context_analysis (
+    context_key INTEGER PRIMARY KEY REFERENCES contexts ON DELETE CASCADE,
+    version INTEGER NOT NULL,
+    coverage TEXT
+);
+CREATE TABLE IF NOT EXISTS graph_evidence (
+    context_key INTEGER PRIMARY KEY REFERENCES contexts ON DELETE CASCADE,
+    gaps TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS texts (
     text_key INTEGER PRIMARY KEY,
     value TEXT NOT NULL UNIQUE
@@ -114,6 +125,17 @@ CREATE TABLE IF NOT EXISTS edges (
     PRIMARY KEY (context_key, ordinal),
     FOREIGN KEY (context_key, source_key) REFERENCES symbols(context_key, symbol_key),
     FOREIGN KEY (context_key, target_key) REFERENCES symbols(context_key, symbol_key)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS edge_sites (
+    context_key INTEGER NOT NULL,
+    ordinal INTEGER NOT NULL,
+    occurrence INTEGER,
+    start_line INTEGER,
+    start_column INTEGER,
+    end_line INTEGER,
+    end_column INTEGER,
+    PRIMARY KEY (context_key, ordinal),
+    FOREIGN KEY (context_key, ordinal) REFERENCES edges(context_key, ordinal) ON DELETE CASCADE
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS instances (
     context_key INTEGER NOT NULL REFERENCES contexts ON DELETE CASCADE,
@@ -167,6 +189,8 @@ def _symbol_payload(symbol: Symbol) -> str:
     return _encode({
         "uid": symbol.uid, "arity": symbol.arity, "level": symbol.level, "span": symbol.span,
         "kind_code": symbol.kind_code, "instance_id": symbol.instance_id, "visibility": symbol.visibility,
+        "origin_id": symbol.origin_id,
+        "instance_path": symbol.instance_path,
     })
 
 
@@ -179,6 +203,11 @@ def _decode_symbol(row: tuple) -> Symbol:
     data.update(sid=identity, kind=kind, name=name, module=module, context_id=context,
                 statement=statement, comments=comments)
     return Symbol.from_dict(data)
+
+
+def _graph_gaps(db: sqlite3.Connection, key: int) -> tuple[CoverageGap, ...] | None:
+    row = db.execute("SELECT gaps FROM graph_evidence WHERE context_key=?", (key,)).fetchone()
+    return tuple(CoverageGap.from_dict(gap) for gap in json.loads(row[0])) if row else None
 
 
 def _write_edges(db: sqlite3.Connection, context_key: int, ids: dict[str, int], edges: tuple[Edge, ...]) -> None:
@@ -198,6 +227,17 @@ def _write_edges(db: sqlite3.Connection, context_key: int, ids: dict[str, int], 
                    intern(edge.kind), intern(edge.provenance), intern(edge.detail), intern(edge.span_kind), *location)
 
     db.executemany("INSERT INTO edges VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", rows())
+
+    def sites():
+        for ordinal, edge in enumerate(edges):
+            span = edge.application_span
+            if span and (not edge.span or span.path != edge.span.path):
+                raise ValueError("Application and token must share a source file")
+            if span or edge.occurrence is not None:
+                coords = (span.start_line, span.start_column, span.end_line, span.end_column) if span else (None,) * 4
+                yield context_key, ordinal, edge.occurrence, *coords
+
+    db.executemany("INSERT INTO edge_sites VALUES (?,?,?,?,?,?,?)", sites())
     db.executemany("INSERT INTO edge_terms VALUES (?,?,?)",
                    ((context_key, key, value) for value, key in terms.items()))
 
@@ -217,16 +257,19 @@ def _read_edges(db: sqlite3.Connection, context_key: int, terms: dict[int, str],
     index = f"INDEXED BY edges_{endpoint}" if endpoint else ""
     rows = db.execute(f"""
         SELECT source.id, target.id, e.kind, e.provenance, e.detail, e.span_kind, e.path,
-               e.start_line, e.start_column, e.end_line, e.end_column
+               e.start_line, e.start_column, e.end_line, e.end_column,
+               site.occurrence, site.start_line, site.start_column, site.end_line, site.end_column
         FROM edges e {index}
+        LEFT JOIN edge_sites site USING(context_key,ordinal)
         JOIN symbols source ON source.symbol_key=e.source_key
         JOIN symbols target ON target.symbol_key=e.target_key
         WHERE e.context_key=? {where} ORDER BY e.ordinal""", params)
-    for src, dst, kind, provenance, detail, span_kind, path, lb, cb, le, ce in rows:
+    for src, dst, kind, provenance, detail, span_kind, path, lb, cb, le, ce, occurrence, al, ac, bl, bc in rows:
         span = SourceSpan(terms[path], lb, cb, le, ce) if path is not None else None
         yield Edge(src, dst, EdgeKind(terms[kind]), Provenance(terms[provenance]), span,
                    terms[detail] if detail is not None else None,
-                   terms[span_kind] if span_kind is not None else None)
+                   terms[span_kind] if span_kind is not None else None,
+                   SourceSpan(terms[path], al, ac, bl, bc) if al is not None else None, occurrence)
 
 
 class SQLiteStore:
@@ -300,12 +343,17 @@ class SQLiteStore:
     def _decode_batch(db: sqlite3.Connection, row: tuple) -> AnalysisBatch:
         key, snapshot_id, context_id, completeness, payload = row
         metadata = json.loads(zlib.decompress(payload))
+        analysis = db.execute("SELECT version, coverage FROM context_analysis WHERE context_key=?", (key,)).fetchone()
+        version, details = analysis or (0, None)
         symbols = db.execute(f"SELECT {_SYMBOL_COLUMNS} FROM symbol_data WHERE context_key=? ORDER BY symbol_key",
                              (key,))
         instances = db.execute("SELECT payload FROM instances WHERE context_key=? ORDER BY ordinal", (key,))
         diagnostics = db.execute("SELECT payload FROM diagnostics WHERE context_key=? ORDER BY ordinal", (key,))
         return AnalysisBatch(
             context_id=context_id, snapshot_id=snapshot_id, completeness=Completeness(completeness),
+            analysis_version=version,
+            graph_gaps=_graph_gaps(db, key),
+            coverage_details=CoverageDetails.from_dict(json.loads(details)) if details else None,
             input_digests=tuple(tuple(item) for item in metadata["input_digests"]),
             proofs=tuple(ProofOutline.from_dict(proof) for proof in metadata["proofs"]),
             symbols=tuple(map(_decode_symbol, symbols)), edges=tuple(_read_edges(db, key, _edge_terms(db, key))),
@@ -340,8 +388,10 @@ class SQLiteStore:
                 (snapshot.id,),
             ):
                 inputs[key].append((path, digests[path]))
-            entries = {key: CacheEntry(Completeness(value), tuple(inputs[key])) for key, value in db.execute(
-                "SELECT context_id, completeness FROM contexts WHERE snapshot_id=?", (snapshot.id,))}
+            entries = {key: CacheEntry(Completeness(value), tuple(inputs[key]), version)
+                       for key, value, version in db.execute(
+                "SELECT context_id, completeness, COALESCE(version,0) FROM contexts "
+                "LEFT JOIN context_analysis USING(context_key) WHERE snapshot_id=?", (snapshot.id,))}
             return snapshot, entries
 
     def read_batch(self, snapshot_id: str, context_id: str) -> AnalysisBatch:
@@ -420,6 +470,10 @@ class SQLiteStore:
              zlib.compress(_encode(metadata).encode(), level=1)),
         )
         key = cursor.lastrowid
+        db.execute("INSERT INTO context_analysis VALUES (?,?,?)", (
+            key, batch.analysis_version, _encode(batch.coverage_details) if batch.coverage_details else None))
+        if batch.graph_gaps is not None:
+            db.execute("INSERT INTO graph_evidence VALUES (?,?)", (key, _encode(batch.graph_gaps)))
         db.executemany("INSERT INTO context_inputs VALUES (?,?)", ((key, path) for path, _ in batch.input_digests))
         db.executemany("INSERT INTO instances VALUES (?,?,?)",
                        ((key, i, _encode(instance)) for i, instance in enumerate(batch.instances)))
@@ -458,7 +512,9 @@ def _publish_rows(db: sqlite3.Connection, snapshot_id: str, winners: set[str], *
     db.execute("""INSERT INTO contexts
                   SELECT context_key+?,snapshot_id,context_id,root_module,library_paths,completeness,batch
                   FROM stage.contexts JOIN winners USING(context_key,context_id)""", (context_offset,))
-    for table, columns in (("context_inputs", "path"), ("instances", "ordinal,payload"),
+    for table, columns in (("context_inputs", "path"), ("context_analysis", "version,coverage"),
+                           ("graph_evidence", "gaps"),
+                           ("instances", "ordinal,payload"),
                            ("diagnostics", "ordinal,payload"), ("edge_terms", "term_key,value")):
         db.execute(f"""INSERT INTO main.{table} SELECT context_key+?,{columns}
                        FROM stage.{table} JOIN winners USING(context_key)""", (context_offset,))
@@ -488,6 +544,9 @@ def _publish_rows(db: sqlite3.Connection, snapshot_id: str, winners: set[str], *
                   SELECT context_key+?,ordinal,source_key+?,target_key+?,kind,provenance,detail,span_kind,path,
                          start_line,start_column,end_line,end_column
                   FROM stage.edges JOIN winners USING(context_key)""", (context_offset, symbol_offset, symbol_offset))
+    db.execute("""INSERT INTO edge_sites
+                  SELECT context_key+?,ordinal,occurrence,start_line,start_column,end_line,end_column
+                  FROM stage.edge_sites JOIN winners USING(context_key)""", (context_offset,))
     if bulk:
         _create_edge_indexes(db)
     if replacing:
@@ -517,6 +576,13 @@ def _stage(path: Path, snapshot: Snapshot, contexts: dict, context: ResolutionCo
         raise ValueError("Symbol belongs to a different context")
     if any(edge.source_id not in ids or edge.target_id not in ids for edge in batch.edges):
         raise ValueError("Semantic edge has a missing endpoint")
+    if any(s.origin_id is not None and s.origin_id not in ids for s in batch.symbols):
+        raise ValueError("Symbol origin is absent from its context")
+    if any(site not in ids for symbol in batch.symbols for site in symbol.instance_path):
+        raise ValueError("Instance path is absent from its context")
+    if any(endpoint is not None and endpoint not in ids for gap in batch.graph_gaps or ()
+           for endpoint in (gap.owner_id, gap.target_id)):
+        raise ValueError("Coverage evidence has a missing endpoint")
     # Each worker has its own connection. A failed write aborts the entire private publication.
     with closing(sqlite3.connect(path, timeout=300)) as db:
         # The stage has no snapshots table. The main transaction validates all foreign keys.
@@ -562,23 +628,25 @@ class SnapshotPublication:
             db.execute("PRAGMA main.cache_size=-262144")
             db.execute("BEGIN IMMEDIATE")
             try:
-                staged = {key: Completeness(value) for key, value in db.execute(
-                    "SELECT context_id, completeness FROM stage.contexts")}
+                staged = {key: (Completeness(value), version) for key, value, version in db.execute(
+                    "SELECT context_id, completeness, version FROM stage.contexts JOIN stage.context_analysis "
+                    "USING(context_key)")}
                 if staged.keys() != self.contexts.keys():
                     raise ValueError("Missing or unexpected context batches")
-                existing = {key: Completeness(value) for key, value in db.execute(
-                    "SELECT context_id, completeness FROM main.contexts WHERE snapshot_id=?", (snapshot.id,))}
+                existing = {key: (Completeness(value), version) for key, value, version in db.execute(
+                    "SELECT context_id, completeness, COALESCE(version,0) FROM main.contexts "
+                    "LEFT JOIN main.context_analysis USING(context_key) WHERE snapshot_id=?", (snapshot.id,))}
                 if existing and existing.keys() != staged.keys():
                     raise ValueError("Different context inventory for an existing snapshot")
                 rank = {Completeness.UNAVAILABLE: 0, Completeness.PARTIAL: 1, Completeness.COMPLETE: 2}
                 winners = set(staged)
                 for key, value in existing.items():
-                    if rank[value] >= rank[staged[key]]:
+                    if (rank[value[0]], value[1]) >= (rank[staged[key][0]], staged[key][1]):
                         staged[key] = value
                         winners.remove(key)
-                if all(value == Completeness.COMPLETE for value in staged.values()):
+                if all(value == Completeness.COMPLETE for value, _ in staged.values()):
                     published = Completeness.COMPLETE
-                elif all(value == Completeness.UNAVAILABLE for value in staged.values()):
+                elif all(value == Completeness.UNAVAILABLE for value, _ in staged.values()):
                     published = Completeness.UNAVAILABLE
                 else:
                     published = Completeness.PARTIAL
@@ -607,14 +675,28 @@ class SQLiteQueryReader:
         self.db = db
         self.snapshot_id = snapshot_id
         rows = tuple(db.execute(
-            "SELECT context_id, completeness, root_module, context_key FROM contexts "
+            "SELECT context_id, completeness, root_module, context_key, COALESCE(version,0), coverage FROM contexts "
+            "LEFT JOIN context_analysis USING(context_key) "
             "WHERE snapshot_id=? ORDER BY context_id",
             (snapshot_id,),
         ))
-        self.contexts = tuple((cid, Completeness(status)) for cid, status, _, _ in rows)
-        self.context_modules = tuple((cid, module) for cid, _, module, _ in rows)
-        self._keys = {cid: key for cid, _, _, key in rows}
+        self.contexts = tuple((cid, Completeness(status)) for cid, status, *_ in rows)
+        self.context_modules = tuple((cid, module) for cid, _, module, *_ in rows)
+        self._keys = {cid: key for cid, _, _, key, *_ in rows}
+        self.analysis_versions = tuple((cid, version) for cid, _, _, _, version, _ in rows)
+        self.coverage_details = {cid: CoverageDetails.from_dict(json.loads(details))
+                                 for cid, _, _, _, _, details in rows if details}
         self._terms: dict[int, dict[int, str]] = {}
+
+    def graph_gaps(self, context_id: str) -> tuple[CoverageGap, ...] | None:
+        return _graph_gaps(self.db, self._keys[context_id])
+
+    def instance(self, context_id: str, instance_id: str) -> ModuleInstance:
+        row = self.db.execute("SELECT payload FROM instances WHERE context_key=? AND json_extract(payload,'$.iid')=?",
+                              (self._keys[context_id], instance_id)).fetchone()
+        if row is None:
+            raise ValueError("Missing instance in the selected context")
+        return ModuleInstance.from_dict(json.loads(row[0]))
 
     def diagnostics(self, context_ids: tuple[str, ...]) -> tuple[Diagnostic, ...]:
         return tuple(Diagnostic.from_dict(json.loads(payload)) for (payload,) in self.db.execute(

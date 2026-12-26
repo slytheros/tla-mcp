@@ -59,6 +59,8 @@ from tla_mcp.domain import (
     AnalysisBatch,
     AnalysisResult,
     Completeness,
+    CoverageDetails,
+    CoverageGap,
     DefRef,
     Diagnostic,
     DiagnosticCode,
@@ -172,6 +174,7 @@ class _EntryRec:
     by_only: bool = False
     qed_uids: list[str] = field(default_factory=list)
     instances: list[dict[str, Any]] = field(default_factory=list)
+    origin_uid: str | None = None
 
 
 def _make_span(loc: dict[str, Any]) -> SourceSpan:
@@ -206,12 +209,16 @@ class _Records:
         self._body_kept: list[tuple[_EntryRec, dict[str, Any]]] = []
         self._body_total = 0
         self._body_dropped = 0
+        self.dropped_uses: set[tuple[str, str, RefKind]] = set()
         #: target uid -> occurrence count; bounded by distinct uids, so it
         #: keeps dangling detection possible for streamed/dropped refs.
         self._body_hist: dict[str, int] = {}
 
-    def add_ref(self, entry: _EntryRec, tag: str, uid: str, rk: RefKind, span: dict | None, role: str) -> None:
+    def add_ref(self, entry: _EntryRec, tag: str, uid: str, rk: RefKind, span: dict | None, role: str,
+                token: dict | None = None) -> None:
         rec = {"tag": tag, "uid": uid, "span": span, "refkind": rk, "role": role}
+        if token:
+            rec["token"] = token
         if rk in _BODY_REFKINDS:
             self._body_total += 1
             self._body_hist[uid] = self._body_hist.get(uid, 0) + 1
@@ -221,6 +228,8 @@ class _Records:
                 self._body_kept.append((entry, rec))
             else:
                 self._body_dropped += 1
+                # Keep endpoints, never the discarded source text or occurrence data.
+                self.dropped_uses.add((entry.uid or "", uid, rk))
             return
         entry.refs.append(rec)
         if rk == RefKind.MODULE_EXPORT:
@@ -232,6 +241,7 @@ class _Records:
         elif rk == RefKind.PROOF_FACT:
             entry.facts.append(rec)
         elif rk == RefKind.PROOF_DEF:
+            rec["occurrence"] = len(entry.defs)
             entry.defs.append(rec)
         elif rk == RefKind.PROOF_ONLY:
             entry.only_uids.append(uid)
@@ -337,6 +347,7 @@ class _Records:
                 level=entry.level or 0,
                 span=span,
                 kind_code=entry.kind_code,
+                origin_id=sid_of.get(entry.origin_uid),
             )
             symbols.append(symbol)
             sym_by_uid[symbol.uid] = symbol
@@ -392,6 +403,8 @@ class _Records:
                 module=self._module_of(owner),
                 span=_make_span(ref["span"]) if ref["span"] and ref["refkind"] != RefKind.PROOF_DEF else None,
                 role=ref.get("role", "use"),
+                token_span=_make_span(ref["token"]) if ref.get("token") else None,
+                occurrence=ref.get("occurrence"),
             )
 
         for entry in self.entries:
@@ -522,6 +535,8 @@ class _Records:
                         name=(target.uniquename or "") if target is not None else "",
                         ref_tag=d["tag"],
                         clause_span=_make_span(d["span"]) if d["span"] else None,
+                        span=_make_span(d["token"]) if d.get("token") else None,
+                        occurrence=d["occurrence"],
                     )
                 )
             return tuple(out)
@@ -533,7 +548,9 @@ class _Records:
             def_rec = def_by_uid.get(entry.def_uid) if entry.def_uid is not None else None
             def_name = def_rec.uniquename if def_rec is not None and def_rec.uniquename else ""
             is_step_def = bool(def_name and STEP_NAME_RE.match(def_name))
-            if not entry.step_uids and (is_step_def or unnamed.get(entry.uid) == SymbolKind.PROOF_STEP):
+            if not entry.step_uids and not any(d["role"] == "directive" for d in entry.defs) and (
+                is_step_def or unnamed.get(entry.uid) == SymbolKind.PROOF_STEP
+            ):
                 continue  # a plain proof step, not a root
             steps: list[ProofStep] = []
             for step_uid in entry.step_uids:
@@ -554,7 +571,7 @@ class _Records:
                         is_qed=is_qed,
                         span=_make_span(step_node.span) if step_node.span else None,
                         facts=tuple(fact_ref(f) for f in step_node.facts),
-                        defs=def_refs(step_node.defs),
+                        defs=def_refs([d for d in step_node.defs if d["role"] != "directive"]),
                         only=tuple(step_node.only_uids),
                         by_only=step_node.by_only,
                     )
@@ -565,7 +582,8 @@ class _Records:
                     theorem_sid=sid_of.get(entry.def_uid, entry_sid(entry)),
                     steps=tuple(steps),
                     root_by_facts=tuple(fact_ref(f) for f in entry.facts),
-                    root_by_defs=def_refs(entry.defs),
+                    root_by_defs=def_refs([d for d in entry.defs if d["role"] != "directive"]),
+                    directives=def_refs([d for d in entry.defs if d["role"] == "directive"]),
                     has_proof_block=bool(entry.step_uids),
                     root_by_only=entry.by_only,
                 )
@@ -692,6 +710,7 @@ class _Records:
             extends=tuple(extends),
             diagnostics=tuple(diagnostics),
             stats=stats,
+            dropped_uses=tuple(sorted(self.dropped_uses)),
         )
 
 
@@ -939,7 +958,8 @@ class _Walker(_Records):
             # itself is a body reference (recorded below), but its uid feeds
             # the step's qed detection, so note it before the tier split.
             entry.qed_uids.append(uid)
-        self.add_ref(entry, tag, uid, rk, self._nearest_span(depth), self._reference_role(path))
+        role = "directive" if rk == RefKind.PROOF_DEF and ("use" in path or "hide" in path) else self._reference_role(path)
+        self.add_ref(entry, tag, uid, rk, self._nearest_span(depth), role)
 
     def _close_instance(self, depth: int) -> None:
         inst = self._inst_stack.pop()
@@ -973,12 +993,14 @@ def read_graph(path: Path, max_body_references: int = DEFAULT_MAX_BODY_REFERENCE
     started = time.monotonic()
     records = _Records(max_body_references=max_body_references)
     entries: dict[str, _EntryRec] = {}
+    scanned: set[str] = set()
+    wrappers: dict[str, list[SourceSpan]] = {}
     warnings = []
     instance = None
     subst = None
     with path.open(encoding="utf-8") as stream:
         version, records.root_module = stream.readline().rstrip("\n").split("\t")
-        if version != "sany-graph-1" or not records.root_module:
+        if version not in {"sany-graph-1", "sany-graph-2", "sany-graph-3"} or not records.root_module:
             raise ValueError("Unsupported SANY graph header")
         for count, line in enumerate(stream, 1):
             op, *fields = line.rstrip("\n").split("\t")
@@ -993,8 +1015,28 @@ def read_graph(path: Path, max_body_references: int = DEFAULT_MAX_BODY_REFERENCE
                 entry = _EntryRec(uid, kind, int(level), name, int(arity), int(code), _graph_span(span))
                 entries[uid] = entry
                 records.add_entry(entry)
+            elif op == "body" and version == "sany-graph-3":
+                uid, = fields
+                if uid not in entries or uid in scanned:
+                    raise ValueError("Invalid SANY body marker")
+                scanned.add(uid)
+            elif op == "wrapper" and version == "sany-graph-3":
+                uid, location = fields
+                site = _graph_span(location)
+                if not entries[uid].origin_uid or not site:
+                    raise ValueError("Invalid SANY substitution wrapper")
+                wrappers.setdefault(uid, []).append(_make_span(site))
+            elif op == "origin" and version != "sany-graph-1":
+                uid, origin = fields
+                if not origin.isdecimal() or origin == uid or entries[uid].origin_uid is not None:
+                    raise ValueError("Invalid SANY origin")
+                entries[uid].origin_uid = origin
             elif op == "ref":
-                owner, target, relation, role, span = fields
+                if version != "sany-graph-1":
+                    owner, target, relation, role, span, token = fields
+                else:
+                    owner, target, relation, role, span = fields
+                    token = ""
                 entry = entries[owner]
                 kind = RefKind(relation)
                 target_kind = entries[target].kind
@@ -1004,7 +1046,7 @@ def read_graph(path: Path, max_body_references: int = DEFAULT_MAX_BODY_REFERENCE
                         raise ValueError("Unowned SANY substitution value")
                     subst["value_refs"].append({"uid": target, "tag": tag, "refkind": kind, "span": _graph_span(span)})
                 else:
-                    records.add_ref(entry, tag, target, kind, _graph_span(span), role)
+                    records.add_ref(entry, tag, target, kind, _graph_span(span), role, _graph_span(token))
             elif op == "only":
                 owner, = fields
                 entries[owner].by_only = True
@@ -1037,7 +1079,11 @@ def read_graph(path: Path, max_body_references: int = DEFAULT_MAX_BODY_REFERENCE
             raise ValueError("Incomplete SANY graph")
     result = records._build(standard_names=frozenset(), xml_bytes=0, parse_seconds=time.monotonic() - started,
                             include_unnamed=True)
-    return replace(result, diagnostics=(*result.diagnostics, *warnings))
+    if version == "sany-graph-3" and not any(m.is_root and m.uid in scanned for m in result.modules):
+        raise ValueError("Missing SANY root scan marker")
+    return replace(result, diagnostics=(*result.diagnostics, *warnings),
+                   scanned_owners=tuple(sorted(scanned)) if version == "sany-graph-3" else None,
+                   instance_wrappers={uid: tuple(sites) for uid, sites in wrappers.items()})
 
 
 def walk_xml(
@@ -1174,36 +1220,81 @@ def _prefix_span(source: _Source, span: SourceSpan, name: str) -> SourceSpan | N
     return SourceSpan(source.path, span.start_line, span.start_column, span.start_line, span.start_column + len(name))
 
 
-def _def_span(source: _Source, definition: DefRef) -> SourceSpan | None:
-    """Verify a unique identifier in the explicit DEF list, using the actual resolved target."""
-    clause = definition.clause_span
-    if clause is None or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*(?:![A-Za-z_0-9]+)*", definition.name):
+_OPERATOR_SPELLINGS = {
+    r"\land": {"/\\", r"\land"}, r"\lor": {r"\/", r"\lor"}, r"\lnot": {"~", r"\neg", r"\lnot"},
+    r"\equiv": {"<=>", r"\equiv"}, "/=": {"#", "/="}, r"\union": {r"\cup", r"\union"},
+    r"\intersect": {r"\cap", r"\intersect"}, "$FcnApply": {"["}, "$RcdSelect": {"."},
+    "$BoundedForall": {r"\A", r"\forall"}, "$UnboundedForall": {r"\A", r"\forall"},
+    "$BoundedExists": {r"\E", r"\exists"}, "$UnboundedExists": {r"\E", r"\exists"},
+    "$IfThenElse": {"IF"},
+}
+
+
+def _within(outer: SourceSpan, inner: SourceSpan) -> bool:
+    return (outer.path == inner.path
+            and (outer.start_line, outer.start_column) <= (inner.start_line, inner.start_column)
+            and (inner.end_line, inner.end_column) <= (outer.end_line, outer.end_column))
+
+
+def _operator_token(source: _Source, ref: Reference) -> SourceSpan | None:
+    """Check the helper's immediate operator site against the staged file and binding."""
+    site = ref.token_span
+    if not site or not ref.span or not _within(ref.span, site) or site.start_line != site.end_line:
         return None
+    if site.start_line > len(source.lines) or site.end_column > len(source.lines[site.start_line - 1]) + 1:
+        return None
+    spelling = source.lines[site.start_line - 1][site.start_column - 1:site.end_column - 1]
+    if spelling in _OPERATOR_SPELLINGS.get(ref.target_name, ()) or spelling == ref.target_name:
+        return replace(site, path=source.path)
+    if "!" in ref.target_name and spelling == ref.target_name.rsplit("!", 1)[1]:
+        # The prefix may have arguments, e.g. SF(object)!SemTakeAt(call,entry).
+        prefix = source.lines[site.start_line - 1][:site.start_column - 1]
+        if prefix.rstrip().endswith("!"):
+            return replace(site, path=source.path)
+    return None
+
+
+def _def_spans(source: _Source, definitions: list[DefRef]) -> list[SourceSpan]:
+    """Match the whole ordered DEF list, including duplicates, or retain the clause only."""
+    clause = definitions[0].clause_span
+    if clause is None:
+        return []
     tokens = iter(_tokens(source.excerpt(clause)))
     if not any(value == "DEF" for value, _, _ in tokens):
-        return None
+        return []
     entries = [[]]
     for token in tokens:
         if token[0] == ",":
             entries.append([])
         else:
             entries[-1].append(token)
-    matches = [entry for entry in entries if "".join(token[0] for token in entry) == definition.name]
-    if len(matches) != 1:
-        return None
-    first, last = matches[0][0], matches[0][-1]
+    if len(entries) != len(definitions):
+        return []
 
     def position(token):
         _, line, column = token
         return clause.start_line + line - 1, column + (clause.start_column - 1 if line == 1 else 0)
 
-    start_line, start_column = position(first)
-    end_line, end_column = position(last)
-    return SourceSpan(source.path, start_line, start_column, end_line, end_column + len(last[0]))
+    spans = []
+    for entry, definition in zip(entries, definitions, strict=True):
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*(?:![A-Za-z_0-9]+)*", definition.name):
+            return []
+        if [token[0] for token in entry] != re.split(r"(!)", definition.name):
+            return []
+        first, last = entry[0], entry[-1]
+        start_line, start_column = position(first)
+        end_line, end_column = position(last)
+        span = SourceSpan(clause.path, start_line, start_column, end_line, end_column + len(last[0]))
+        if not _within(clause, span) or (definition.span and definition.span != span):
+            return []
+        spans.append(replace(span, path=source.path))
+    return spans
 
 
 class SanyAdapter:
     """Analyse a captured context with the explicitly approved SANY frontend."""
+
+    analysis_version = 2
 
     def __init__(self, config: WorkspaceConfig, *, max_body_references: int = DEFAULT_MAX_BODY_REFERENCES,
                  heap_mib: int | None = None):
@@ -1240,6 +1331,8 @@ class SanyAdapter:
                 snapshot_id=snapshot.id,
                 diagnostics=(Diagnostic(code, Severity.ERROR, message),),
                 completeness=completeness,
+                coverage_details=CoverageDetails(completeness, completeness, completeness),
+                analysis_version=self.analysis_version,
                 input_digests=tuple(sorted(
                     (source.path, source.digest) for source in candidates.values() if source.digest is not None
                 )),
@@ -1308,6 +1401,26 @@ class SanyAdapter:
         except (OSError, ValueError, KeyError, IndexError, xml.parsers.expat.ExpatError) as exc:
             return failure(DiagnosticCode.FRONTEND_UNAVAILABLE, str(exc))
 
+def _instance_path(
+    symbol: Symbol, wrappers: tuple[SourceSpan, ...], origin: Symbol, instances: list[ModuleInstance],
+    imports: dict[str, set[str]],
+) -> tuple[str, ...]:
+    """Verify each SANY substitution site against its enclosing module's exports."""
+    names = symbol.name.split("!")
+    if len(names) != len(wrappers) + 1 or wrappers[0] != symbol.span or names[-1] != origin.name:
+        return ()
+    module = symbol.module
+    path = []
+    for name, wrapper in zip(names[:-1], wrappers, strict=True):
+        matches = [i for i in instances if i.name == name and i.span == wrapper
+                   and i.module in imports.get(module, set()) and i.parent_id and i.module_id]
+        if len(matches) != 1:
+            return ()
+        path.append(matches[0].iid)
+        module = matches[0].module_name
+    return tuple(path) if origin.module in imports.get(module, set()) else ()
+
+
 def _build_batch(
     result: AnalysisResult,
     context: ResolutionContext,
@@ -1364,16 +1477,20 @@ def _build_batch(
     }
     nested_files = {module.module_file for module in result.modules if module.name != module.module_file}
     def_spans = {}
+    clauses: dict[tuple[str, SourceSpan], dict[int, DefRef]] = {}
     for proof in result.proofs:
-        groups = [(aliases.get(proof.theorem_uid, proof.theorem_uid), proof.root_by_defs)]
+        groups = [(aliases.get(proof.theorem_uid, proof.theorem_uid), proof.root_by_defs + proof.directives)]
         groups.extend((step.def_uid or step.node_uid, step.defs) for step in proof.steps)
         for uid, definitions in groups:
             for definition in definitions:
                 clause = definition.clause_span
-                if clause and clause.path in sources:
-                    span = _def_span(sources[clause.path], definition)
-                    if span is not None:
-                        def_spans[(uid, definition.uid)] = span
+                if clause and clause.path in sources and definition.occurrence is not None:
+                    clauses.setdefault((uid, clause), {})[definition.occurrence] = definition
+    for (uid, clause), occurrences in clauses.items():
+        ordered = sorted(occurrences)
+        spans = _def_spans(sources[clause.path], [occurrences[i] for i in ordered])
+        for occurrence, span in zip(ordered, spans):
+            def_spans[(uid, occurrence)] = span
 
     def resolve_module(name: str) -> str | None:
         matches = modules_by_name.get(name, ())
@@ -1383,12 +1500,20 @@ def _build_batch(
     instances = []
     instances_by_span: dict[SourceSpan, list[tuple[str, str]]] = {}
     instance_members = set()
+    graph_gaps: set[CoverageGap] = set()
+    scanned = {aliases.get(uid, uid) for uid in result.scanned_owners or ()}
+    for owner, target, relation in result.dropped_uses:
+        kind = EdgeKind.CITES if relation == RefKind.PROOF_FACT else EdgeKind.REFERENCES
+        graph_gaps.add(CoverageGap("dropped_reference", ids.get(aliases.get(owner, owner)),
+                                   ids.get(aliases.get(target, target)), kind))
     symbols = []
     edges: set[Edge] = set()
 
-    def add(source: str | None, target: str | None, kind: EdgeKind, span=None, detail=None, span_kind=None):
+    def add(source: str | None, target: str | None, kind: EdgeKind, span=None, detail=None, span_kind=None,
+            application_span=None, occurrence=None):
         if source is not None and target is not None:
-            edges.add(Edge(source, target, kind, span=span, detail=detail, span_kind=span_kind))
+            edges.add(Edge(source, target, kind, span=span, detail=detail, span_kind=span_kind,
+                           application_span=application_span, occurrence=occurrence))
 
     for ordinal, instance in enumerate(result.instances):
         iid = identity("instance", str(ordinal))
@@ -1396,6 +1521,7 @@ def _build_batch(
         parent = ids.get(owner_uid)
         target = resolve_module(instance.module_name)
         if parent is None or target is None:
+            graph_gaps.add(CoverageGap("unverified_instance", parent))
             diagnostics.append(Diagnostic(
                 DiagnosticCode.COVERAGE_LIMITATION, Severity.WARNING,
                 f"Instance {instance.name} has incomplete module ownership",
@@ -1442,7 +1568,21 @@ def _build_batch(
         add(parent, iid, EdgeKind.CONTAINS)
         add(iid, target, EdgeKind.INSTANTIATES_MODULE, span, span_kind="instance")
 
+    # Only explicit EXTENDS chains allow a nested wrapper to be inherited.
+    imports = {m.name: {m.name} for m in result.modules if m.name == m.module_file}
+    for m in result.modules:
+        if headers.get(m.uid) and m.name in imports:
+            imports[m.name].update(name for name, _ in headers[m.uid][1])
+    if result.instance_wrappers:
+        for names in imports.values():
+            pending = list(names)
+            while pending:
+                for name in imports.get(pending.pop(), set()) - names:
+                    names.add(name)
+                    pending.append(name)
+    raw_instances = [replace(inst, span=raw.span) for inst, raw in zip(instances, result.instances, strict=True)]
     module_comments = {}
+    instance_gaps = sum(i.parent_id is None or i.module_id is None for i in instances)
     for symbol in result.symbols:
         mapped_span = mapped(symbol.span)
         statement = sources[symbol.span.path].excerpt(symbol.span) if mapped_span and symbol.span else None
@@ -1463,10 +1603,26 @@ def _build_batch(
             kind = {2: SymbolKind.CONSTANT, 3: SymbolKind.VARIABLE}.get(symbol.kind_code, kind)
         instance_id = None
         if symbol.span is not None and kind in {SymbolKind.OPERATOR, SymbolKind.THEOREM, SymbolKind.ASSUMPTION}:
-            instance_id = next((iid for name, iid in instances_by_span.get(symbol.span, ())
-                                if not name or (symbol.name.startswith(name + "!") and symbol.name.count("!") == 1)),
-                               None)
+            matches = [iid for name, iid in instances_by_span.get(symbol.span, ())
+                       if not name or (symbol.name.startswith(name + "!") and symbol.name.count("!") == 1)]
+            if len(matches) == 1:
+                instance_id = matches[0]
+        origin_id = None
+        origin = by_sid.get(symbol.origin_id)
+        if (origin and origin.span and origin.span.path in sources and origin.kind == symbol.kind
+                and (symbol.name == origin.name or symbol.name.endswith("!" + origin.name))):
+            origin_id = ids[origin.uid]
+        path = ()
+        if origin_id and symbol.uid in result.instance_wrappers:
+            path = _instance_path(symbol, result.instance_wrappers[symbol.uid], origin, raw_instances, imports)
+            if path:
+                instance_id = path[0]
+        if instance_id and not origin_id:
+            instance_gaps += 1
+            graph_gaps.add(CoverageGap("unverified_instance", ids[symbol.uid]))
         if kind in {SymbolKind.OPERATOR, SymbolKind.THEOREM, SymbolKind.ASSUMPTION} and "!" in symbol.name and not instance_id:
+            instance_gaps += 1
+            graph_gaps.add(CoverageGap("unverified_instance", ids[symbol.uid]))
             diagnostics.append(Diagnostic(
                 DiagnosticCode.COVERAGE_LIMITATION, Severity.WARNING,
                 f"SANY does not identify the full instance context for {symbol.name}", mapped_span,
@@ -1482,11 +1638,16 @@ def _build_batch(
         sid = ids[symbol.uid]
         symbols.append(replace(
             symbol, sid=sid, kind=kind, span=mapped_span, context_id=context.id,
-            instance_id=instance_id, visibility=visibility, statement=statement, comments=comments or None,
+            instance_id=instance_id, origin_id=origin_id, instance_path=path, visibility=visibility, statement=statement,
+            comments=comments or None,
         ))
         if instance_id:
             instance_members.add(symbol.uid)
             add(instance_id, sid, EdgeKind.CONTAINS)
+        if kind in {SymbolKind.OPERATOR, SymbolKind.THEOREM, SymbolKind.PROOF_STEP, SymbolKind.ASSUMPTION,
+                    SymbolKind.MODULE} and symbol.uid not in scanned:
+            reason = "skipped_instance_body" if origin_id or instance_id else "unscanned_body"
+            graph_gaps.add(CoverageGap(reason, sid))
 
     for ref in result.references:
         owner = by_sid.get(ref.source_sid)
@@ -1508,6 +1669,7 @@ def _build_batch(
             add(source, target, EdgeKind.CONTAINS)
             continue
         if source is None or target is None:
+            graph_gaps.add(CoverageGap("unresolved_reference", source, target))
             diagnostics.append(Diagnostic(
                 DiagnosticCode.UNRESOLVED_REFERENCE, Severity.WARNING,
                 f"Unrepresented reference {ref.source_uid} -> {ref.target_uid}",
@@ -1517,20 +1679,29 @@ def _build_batch(
             RefKind.PROOF_FACT: EdgeKind.CITES,
             RefKind.PROOF_DEF: EdgeKind.EXPANDS,
         }.get(ref.kind, EdgeKind.REFERENCES)
+        if ref.target_name == "LAMBDA" and ref.kind == RefKind.PROOF_FACT:
+            graph_gaps.add(CoverageGap("unresolved_selector", source, kind=kind))
         span = mapped(ref.span)
+        application = None
         span_kind = "application" if span else None
         if kind == EdgeKind.EXPANDS:
-            span = def_spans.get((aliases.get(ref.source_uid, ref.source_uid), ref.target_uid))
+            span = def_spans.get((aliases.get(ref.source_uid, ref.source_uid), ref.occurrence))
             span_kind = "token" if span else None
         elif span and ref.span:
-            exact = _prefix_span(sources[ref.span.path], ref.span, ref.target_name)
+            source_file = sources[ref.span.path]
+            exact = _prefix_span(source_file, ref.span, ref.target_name)
+            if not exact and ref.token_span:
+                exact = _operator_token(source_file, ref)
+                if exact and exact != span:
+                    application = span
             if exact:
                 span, span_kind = exact, "token"
-        add(source, target, kind, span, ref.kind, span_kind)
+        add(source, target, kind, span, ref.kind, span_kind, application, ref.occurrence)
 
     for module in result.modules:
         header = headers.get(module.uid)
         if header is None:
+            graph_gaps.add(CoverageGap("unverified_declaration", ids.get(module.uid)))
             diagnostics.append(Diagnostic(
                 DiagnosticCode.SOURCE_MAPPING_UNAVAILABLE, Severity.WARNING,
                 f"No verified source header for module {module.name}",
@@ -1554,7 +1725,7 @@ def _build_batch(
     def definition(owner_uid: str | None, def_ref: DefRef) -> DefRef:
         return replace(
             def_ref, target_id=ids.get(aliases.get(def_ref.uid, def_ref.uid)),
-            span=def_spans.get((owner_uid, def_ref.uid)), clause_span=mapped(def_ref.clause_span),
+            span=def_spans.get((owner_uid, def_ref.occurrence)), clause_span=mapped(def_ref.clause_span),
         )
 
     proofs = []
@@ -1571,15 +1742,24 @@ def _build_batch(
             proof, theorem_sid=ids[uid], steps=steps,
             root_by_facts=tuple(fact(ref) for ref in proof.root_by_facts),
             root_by_defs=tuple(definition(uid, ref) for ref in proof.root_by_defs),
+            directives=tuple(definition(uid, ref) for ref in proof.directives),
         ))
 
-    if all(edge.span_kind == "token" for edge in edges if edge.kind == EdgeKind.EXPANDS):
+    token_count = application_count = missing_count = 0
+    missing_defs = False
+    for edge in edges:
+        if edge.kind not in {EdgeKind.REFERENCES, EdgeKind.CITES, EdgeKind.EXPANDS} or edge.detail == "substitution_value":
+            continue
+        if edge.span_kind == "token":
+            token_count += 1
+        elif edge.span_kind == "application":
+            application_count += 1
+        else:
+            missing_count += 1
+            missing_defs |= edge.kind == EdgeKind.EXPANDS
+    if not missing_defs:
         diagnostics = [d for d in diagnostics if d.code != DiagnosticCode.PROOF_DEF_LOCATION_UNAVAILABLE]
-    incomplete_spans = any(
-        edge.span_kind != "token" for edge in edges
-        if edge.kind in {EdgeKind.REFERENCES, EdgeKind.CITES, EdgeKind.EXPANDS}
-        and edge.detail != "substitution_value"
-    )
+    incomplete_spans = bool(application_count or missing_count)
     if incomplete_spans:
         diagnostics.append(Diagnostic(
             DiagnosticCode.COVERAGE_LIMITATION, Severity.INFO,
@@ -1589,11 +1769,27 @@ def _build_batch(
         diagnostics.append(Diagnostic(
             DiagnosticCode.COVERAGE_LIMITATION, Severity.INFO,
             "Instance expansion declarations use the INSTANCE source span. "
-            "Original declaration locations and full nested instance contexts are unavailable.",
+            "Origin links and full instance paths are available only for verified bindings.",
         ))
+    if any(d.severity in {Severity.WARNING, Severity.ERROR} and d.code not in {
+        DiagnosticCode.BODY_REFERENCES_DROPPED, DiagnosticCode.COVERAGE_LIMITATION,
+    } for d in diagnostics):
+        graph_gaps.add(CoverageGap("unlocalized_diagnostic"))
     partial = incomplete_spans or bool(instances) or any(
         d.severity in {Severity.WARNING, Severity.ERROR} or d.code == DiagnosticCode.MISSING_LOCATION
         for d in diagnostics
+    )
+    binding_gaps = any(d.severity in {Severity.WARNING, Severity.ERROR} for d in diagnostics)
+    # A synthesized selector without a verified step target is not a direct citation.
+    binding_gaps |= any(ref.kind == RefKind.PROOF_FACT and ref.target_name == "LAMBDA"
+                        for ref in result.references)
+    locations = incomplete_spans or any(d.code == DiagnosticCode.MISSING_LOCATION for d in diagnostics)
+    details = CoverageDetails(
+        bindings=Completeness.PARTIAL if binding_gaps or instances else Completeness.COMPLETE,
+        locations=Completeness.PARTIAL if locations else Completeness.COMPLETE,
+        instances=Completeness.PARTIAL if instance_gaps else Completeness.COMPLETE,
+        token_edges=token_count, application_edges=application_count, missing_edges=missing_count,
+        instance_count=len(instances), instance_gaps=instance_gaps,
     )
     diagnostics = [
         replace(diagnostic, span=mapped(diagnostic.span))
@@ -1605,13 +1801,17 @@ def _build_batch(
         snapshot_id=snapshot.id,
         symbols=tuple(symbols),
         edges=tuple(sorted(edges, key=lambda e: (
-            e.source_id, e.target_id, e.kind, str(e.span), e.detail or "", e.span_kind or ""
+            e.source_id, e.target_id, e.kind, str(e.span), e.detail or "", e.span_kind or "",
+            e.occurrence or 0, str(e.application_span),
         ))),
         diagnostics=tuple(diagnostics),
         input_digests=tuple(sorted(
             (source.path, source.digest) for source in sources.values() if source.digest is not None
         )),
         completeness=Completeness.PARTIAL if partial else Completeness.COMPLETE,
+        coverage_details=details, analysis_version=SanyAdapter.analysis_version,
+        graph_gaps=tuple(sorted(graph_gaps, key=lambda gap: (gap.reason, gap.owner_id or "",
+                         gap.target_id or "", gap.kind or ""))) if result.scanned_owners is not None else None,
         instances=tuple(instances),
         proofs=tuple(proofs),
     )

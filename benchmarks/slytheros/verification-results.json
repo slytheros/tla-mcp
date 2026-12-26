@@ -1,0 +1,235 @@
+{
+  "revision": "bcc5761c9ecbc2d6e77331b2d371c8dbe5b09465",
+  "workload_sha256": "26968f9abb7f3a6e7a7c3bdf0280b39b738153e8999d5bbda8d8bf0389d93dce",
+  "python": "Python 3.15.3",
+  "suites": {
+    "tooling": {
+      "project_approved": true,
+      "cases": [
+        {
+          "id": "V01",
+          "suite": "tooling",
+          "case": "model-positive",
+          "kind": "model",
+          "module": "Counter",
+          "config": "Counter.cfg",
+          "property": "TypeOK",
+          "expect": "pass",
+          "passed": true,
+          "process_exit": 0,
+          "seconds": 1.8174304170006508
+        },
+        {
+          "id": "V02",
+          "suite": "tooling",
+          "case": "model-false",
+          "kind": "model",
+          "module": "Counter",
+          "config": "FalseInvariant.cfg",
+          "property": "AlwaysZero",
+          "expect": "invariant",
+          "passed": true,
+          "process_exit": 12,
+          "seconds": 1.587998459001028
+        },
+        {
+          "id": "V03",
+          "suite": "tooling",
+          "case": "proof-positive",
+          "kind": "prove",
+          "module": "ProofPositive",
+          "expect": "pass",
+          "passed": true,
+          "process_exit": 0,
+          "seconds": 0.8878243420003855
+        },
+        {
+          "id": "V04",
+          "suite": "tooling",
+          "case": "proof-false",
+          "kind": "prove",
+          "module": "FalseProof",
+          "expect": "false-proof",
+          "passed": true,
+          "process_exit": 10,
+          "seconds": 0.9438406490007765
+        },
+        {
+          "id": "V05",
+          "suite": "tooling",
+          "case": "proof-omitted",
+          "kind": "prove",
+          "module": "OmittedProof",
+          "expect": "omitted",
+          "passed": true,
+          "process_exit": 11,
+          "seconds": 0.6029852669998945
+        },
+        {
+          "id": "V05",
+          "suite": "tooling",
+          "case": "proof-missing",
+          "kind": "prove",
+          "module": "MissingProof",
+          "expect": "missing",
+          "passed": true,
+          "process_exit": 11,
+          "seconds": 0.4309635289992002
+        },
+        {
+          "id": "V06",
+          "suite": "tooling",
+          "case": "prove-empty-selection",
+          "kind": "prove",
+          "module": "StandardPositive",
+          "line": 10000,
+          "expect": "empty",
+          "passed": true,
+          "process_exit": 12,
+          "seconds": 0.5434762659988337
+        }
+      ],
+      "report_sha256": "057f1bbc8193ad687a1269a033ea6c8c998b9eeb4de8f246379b4c440f52f7b3",
+      "runner_exit": 0,
+      "runner_message": "Evidence matches current inputs; all selected checks completed.",
+      "scoped": false,
+      "complete": true,
+      "controls_passed": true,
+      "total_controls": 46,
+      "failed_controls": [],
+      "toolchain": {
+        "image_id": "sha256:2fe006b49b5258e6e8ae0cc17bc57daf3b5ff7432cc964b3be331da98f2ca412",
+        "image_reference": "slytheros-formal:d81904d94ab067d6a14af915efcfb87966dc302669ee3b9ff14bed7129672829",
+        "input_sha256": "d81904d94ab067d6a14af915efcfb87966dc302669ee3b9ff14bed7129672829",
+        "java": "openjdk version \"17.0.21\" 2026-10-20\nOpenJDK Runtime Environment Temurin-17.0.21+9 (build 17.0.21+9)\nOpenJDK 64-Bit Server VM Temurin-17.0.21+9 (build 17.0.21+9, mixed mode, sharing)",
+        "tlapm": "v1.6.0-slytheros.2",
+        "tlapm_commit": "901ae51ed5224f88d43a1a02969cd9be4ed1b48d",
+        "frontend": {
+          "archive": "frontend-prerelease.tar.gz",
+          "commit": "1c1963f43707df57481ec0fee033ec543ff02910",
+          "version": "v1.6.0-slytheros.2"
+        },
+        "jar_sha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88",
+        "acceptance_policy": {
+          "excluded_backends": [],
+          "reconstruct_earlier_results": false,
+          "schema_version": 2,
+          "state_action_backend": "SMT -> Zenon -> Isabelle2025",
+          "temporal_backend": "PTL/LS4",
+          "temporal_scope": "Explicitly inventoried temporal theorems only",
+          "variants": {
+            "prebuilt": {
+              "binaries": {
+                "/opt/formal/tlapm/lib/tlapm/backends/bin/ls4": "77c2ef25a03645f0a1b8f2286dc3fe9dc7ad777134086898803e12e0046e0f6c",
+                "/opt/formal/tlapm/lib/tlapm/backends/bin/ptl_to_trp": "d67b9a49223f5afd6a92e3e3800176d534050620d261f1027408ea11f7c0416f"
+              },
+              "first_order_binaries": {
+                "/opt/formal/tlapm/bin/tlapm": "38840ac81422c4013fbef2979988f42057962a8567a7f4df3fef304b83982645",
+                "/opt/formal/tlapm/lib/tlapm/backends/bin/z3": "4321b0c0db1574a1e90881d9e097f12b8753d0c3e78b21a0155c77005a631436",
+                "/opt/formal/tlapm/lib/tlapm/backends/bin/zenon": "f112ef30edaa532246d2bdd2f66f5e7c10651c87674d1ab7860858fa69426cc9"
+              },
+              "first_order_method": "smt,zenon,auto",
+              "temporal_proof": true,
+              "version_identity": "TLAPM v1.6.0-slytheros.2 (1c1963f4); OCaml 5.5.2"
+            },
+            "source": {
+              "binaries": {},
+              "first_order_binaries": {
+                "/opt/formal/tlapm/bin/tlapm": "58adc4408fe5338bc471d215a6109250480560def19c6ddff6f26d07c7b69061"
+              },
+              "first_order_method": "auto",
+              "temporal_proof": false,
+              "version_identity": "Approved shared lifetime-patched frontend; temporal backend excluded by source recipe"
+            }
+          }
+        }
+      },
+      "passed": true
+    },
+    "interaction": {
+      "project_approved": true,
+      "cases": [
+        {
+          "id": "V07",
+          "suite": "interaction",
+          "case": "prove-receivechronologyproof",
+          "kind": "prove",
+          "module": "ReceiveChronologyProof",
+          "expect": "pass",
+          "passed": true,
+          "process_exit": 0,
+          "seconds": 2.1430445429996325
+        },
+        {
+          "id": "V07",
+          "suite": "interaction",
+          "case": "model-receivebeforecutoff",
+          "kind": "model",
+          "module": "ReceiveFinite",
+          "config": "ReceiveBeforeCutoff.cfg",
+          "expect": "pass",
+          "passed": true,
+          "process_exit": 0,
+          "seconds": 35.44635635499799
+        }
+      ],
+      "report_sha256": "5090b3818003754b57dcc331c395a720b81f9d9ef940ca059d3362916421c7fb",
+      "runner_exit": 0,
+      "runner_message": "Evidence matches current inputs; all selected checks completed.",
+      "scoped": false,
+      "complete": true,
+      "controls_passed": true,
+      "total_controls": 73,
+      "failed_controls": [],
+      "toolchain": {
+        "image_id": "sha256:2fe006b49b5258e6e8ae0cc17bc57daf3b5ff7432cc964b3be331da98f2ca412",
+        "image_reference": "slytheros-formal:d81904d94ab067d6a14af915efcfb87966dc302669ee3b9ff14bed7129672829",
+        "input_sha256": "d81904d94ab067d6a14af915efcfb87966dc302669ee3b9ff14bed7129672829",
+        "java": "openjdk version \"17.0.21\" 2026-10-20\nOpenJDK Runtime Environment Temurin-17.0.21+9 (build 17.0.21+9)\nOpenJDK 64-Bit Server VM Temurin-17.0.21+9 (build 17.0.21+9, mixed mode, sharing)",
+        "tlapm": "v1.6.0-slytheros.2",
+        "tlapm_commit": "901ae51ed5224f88d43a1a02969cd9be4ed1b48d",
+        "frontend": {
+          "archive": "frontend-prerelease.tar.gz",
+          "commit": "1c1963f43707df57481ec0fee033ec543ff02910",
+          "version": "v1.6.0-slytheros.2"
+        },
+        "jar_sha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88",
+        "acceptance_policy": {
+          "excluded_backends": [],
+          "reconstruct_earlier_results": false,
+          "schema_version": 2,
+          "state_action_backend": "SMT -> Zenon -> Isabelle2025",
+          "temporal_backend": "PTL/LS4",
+          "temporal_scope": "Explicitly inventoried temporal theorems only",
+          "variants": {
+            "prebuilt": {
+              "binaries": {
+                "/opt/formal/tlapm/lib/tlapm/backends/bin/ls4": "77c2ef25a03645f0a1b8f2286dc3fe9dc7ad777134086898803e12e0046e0f6c",
+                "/opt/formal/tlapm/lib/tlapm/backends/bin/ptl_to_trp": "d67b9a49223f5afd6a92e3e3800176d534050620d261f1027408ea11f7c0416f"
+              },
+              "first_order_binaries": {
+                "/opt/formal/tlapm/bin/tlapm": "38840ac81422c4013fbef2979988f42057962a8567a7f4df3fef304b83982645",
+                "/opt/formal/tlapm/lib/tlapm/backends/bin/z3": "4321b0c0db1574a1e90881d9e097f12b8753d0c3e78b21a0155c77005a631436",
+                "/opt/formal/tlapm/lib/tlapm/backends/bin/zenon": "f112ef30edaa532246d2bdd2f66f5e7c10651c87674d1ab7860858fa69426cc9"
+              },
+              "first_order_method": "smt,zenon,auto",
+              "temporal_proof": true,
+              "version_identity": "TLAPM v1.6.0-slytheros.2 (1c1963f4); OCaml 5.5.2"
+            },
+            "source": {
+              "binaries": {},
+              "first_order_binaries": {
+                "/opt/formal/tlapm/bin/tlapm": "58adc4408fe5338bc471d215a6109250480560def19c6ddff6f26d07c7b69061"
+              },
+              "first_order_method": "auto",
+              "temporal_proof": false,
+              "version_identity": "Approved shared lifetime-patched frontend; temporal backend excluded by source recipe"
+            }
+          }
+        }
+      },
+      "passed": true
+    }
+  },
+  "passed": true
+}

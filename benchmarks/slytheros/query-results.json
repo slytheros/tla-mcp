@@ -1,0 +1,1566 @@
+{
+  "schema_version": 1,
+  "passed": true,
+  "revision": "bcc5761c9ecbc2d6e77331b2d371c8dbe5b09465",
+  "manifest_sha256": "b206d9f190ad3a9a7dce4ba5f8a02cda3c51b9b5017829120c8e1444667f6c4c",
+  "environment": {
+    "platform": "Linux-7.0.0-56-generic-x86_64-with-glibc2.43",
+    "cpu_model": "12th Gen Intel(R) Core(TM) i7-12700H",
+    "affinity": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19
+    ],
+    "memory": "MemTotal:       32011680 kB",
+    "python": "3.12.16 (main, Dec 11 2026, 14:14:00) [Clang 23.1.3 ]",
+    "packages": {
+      "mcp": "2.4.1",
+      "tla-mcp": "0.1.0",
+      "tqdm": "4.70.2"
+    },
+    "java_version": "openjdk version \"17.0.21.1\" 2026-11-17\nOpenJDK Runtime Environment (build 17.0.21.1+2-1-22.04.1-Ubuntu)\nOpenJDK 64-Bit Server VM (build 17.0.21.1+2-1-22.04.1-Ubuntu, mixed mode, sharing)",
+    "java_sha256": "a120ed12611aac9b276acf4de5eb6c61ed69567f65f7fa3770ca0b5d484a61a9",
+    "sany_helper_sha256": "c8566c8240430cdb8efb53fd63c4f9a91224210b6db71a46d81f629ff20eb467",
+    "corpus_sha256": "286e61fcdcfe58b308f34b16179c1be3d802f805e9e5b85cf436d44b0f941118",
+    "workloads": {
+      "navigation.json": "e4599d29baf7f8f19ac75e31240f9d3b2b1ef66e1173d1deaa2b0e311890d96c",
+      "oracle.json": "d6ec84266a6c1ce327952e0481846113fae381ac1fc2d0ce2577882fed790db8",
+      "query-coverage.json": "116ad084a760f9c76c239ab93ad414e8d54540aade34086662aad87e88a9d0f0"
+    },
+    "benchmark_code": {
+      "benchmarks/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "benchmarks/coverage.py": "33a50e0b8ab2ed2eab5d153b9d2388350c521abea2795f317c00f2dcae736ada",
+      "benchmarks/pilot.py": "15b742a485438dfcdf36954b9413f00a9a5704752bcc6f04212985da84b13acd",
+      "benchmarks/report.py": "699a25b5af82e57ae1bcf3c8d37599654ccc3b449429663a4cb366ee385b29a8",
+      "benchmarks/runner.py": "08af8a8f60f92aa98d5aa204455084cc781ccc3e273e47bd40dc3cbc7c6340f9",
+      "benchmarks/score.py": "780dda33941a97da0c1b4dd2fb3ee501f0a81878e59995d309ea0313f5af9247",
+      "benchmarks/slytheros/adapter.py": "bcf983a04a348cdbe2ef57191604823bd276e14b325f9165172e0e0a82099559",
+      "benchmarks/verification.py": "ea7219362f48e674a208d19888dacfe685f1a8c37b56de73792c0a03c073ab16",
+      "src/tla_mcp/__init__.py": "4bc77ce620217aef5b8d3a3dc3b7e33cc884fe5b63ee8d0db0b72de3095c8062",
+      "src/tla_mcp/adapters/__init__.py": "050e3b9ac81b42ed8bfe3ca81cd74b45957cf63df3469de6883d616677823193",
+      "src/tla_mcp/adapters/artifacts.py": "83eadb0fd2ad3c05a44e31aaf8bceec2927473b1ff07ae4dbd04e373d46c73ad",
+      "src/tla_mcp/adapters/process.py": "4a8603b6d25c7af0e183b63ae904bffc1ac76dc09edd8b878cda543577905acb",
+      "src/tla_mcp/adapters/project_manifest.py": "dc2bcce276cdbe6ae1a83c932b525d9cccb6b2c274684bf1c68d1acaa6738546",
+      "src/tla_mcp/adapters/sany.py": "0594934466e41e777753a5b3494840013b0f19845d8554aceb113ef7fc3457de",
+      "src/tla_mcp/adapters/sqlite_store.py": "9594ad49e102642a3a006ccac007766058c57c5b8d57fc0fc85fab1ef74aa9bc",
+      "src/tla_mcp/adapters/tlapm.py": "0d78ca7ceff11584d4c9fdfe74d2d5a4d8b468e542011b70f21344636ec25570",
+      "src/tla_mcp/adapters/tlc.py": "2de946a7cf5522d16adcfebfa6cd444049704c83f115c5f124c1a1fa038d67ba",
+      "src/tla_mcp/cli.py": "a86aa72e2e8d4fc2c6b7087748efc1701ef343b119e7a53938bbca47491020b4",
+      "src/tla_mcp/config.py": "3af5b484a4a12deb5fe88e100891a82eedc84fec5b6cb0007db51afe4871a8ae",
+      "src/tla_mcp/domain.py": "2e58985d080a720957b2b07202a4b44aa8bdab94c39a998b736493653eae123b",
+      "src/tla_mcp/evidence.py": "87618dd396987e125ca0e586e8999018538e0a14ca8044a96287b17d11ed0e66",
+      "src/tla_mcp/hints.py": "95937d87afc3bd9698973a7b7d4b4906576fc7ea16d7fc073f5dd125928a6904",
+      "src/tla_mcp/index.py": "326d3630795caa405dc0a04b18c4a2357bbde41f5a046b3a3bdfe47cb45acf51",
+      "src/tla_mcp/main.py": "1ae732c2ff9d755b5d7dc248030f20052bcbef96f54cf2e26ae569989f608199",
+      "src/tla_mcp/mcp_server.py": "7f9ec6a18311e1c32b36ee870fe44c42d6c3de9911daa458e1b64140791c3fae",
+      "src/tla_mcp/proof_context.py": "38af7925fee2d1ed5a434d8c88a9493cce13b3b27285fdabcd8b351b1700ca31",
+      "src/tla_mcp/queries.py": "ab671c7a24d98a8f5954c8a40dfa77dcd51d246f092685ca72f354c7627da9a9",
+      "src/tla_mcp/toolchain.py": "a56529d2a194194c89d457e3f91c93b4567bb03621a1168f5a84b10ae3f976c7",
+      "src/tla_mcp/verification.py": "d74ffae849bbbd280b07ee109a86b8e99b1753c0329c52251c63228c2692343b",
+      "src/tla_mcp/workspace.py": "3c2b0a8ead7c06a975d8c5625372fee98f0da3be2b90f26c5d6c8d5a10d76072",
+      "tools/SanyGraph.java": "bbe6bf7381551c5511e78e81db743c4e3dba9190af3f7e7987886a48650963d3",
+      "uv.lock": "e48a4bba070430a205cbce51bfe352d8b92a745d5305d118a002f3125d1140e5"
+    },
+    "instrument": {
+      "clock": "time.monotonic",
+      "p95": "nearest rank",
+      "rss": "Linux process group /proc stat",
+      "sample_seconds": 0.05
+    }
+  },
+  "tools": {
+    "jar_sha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88",
+    "tlaps_sha256": "9afe54984062748a0568966434cc0945d682f8cd89fdbc38f73b5579751b0c55",
+    "capabilities": [
+      "SANY graph navigation",
+      "source proof context",
+      "heuristic lemma retrieval"
+    ]
+  },
+  "settings": {
+    "workers": 8,
+    "processes": true,
+    "module_timeout": 120,
+    "run_timeout": 2400,
+    "java_heap_mib": 1024,
+    "retry_heap_mib": null
+  },
+  "product": {
+    "roots": 737,
+    "build_seconds": [
+      635.5730753070093,
+      634.4936201579985,
+      619.3077638030081
+    ],
+    "median_build_seconds": 634.4936201579985,
+    "build_range_seconds": [
+      619.3077638030081,
+      635.5730753070093
+    ]
+  },
+  "suites": {
+    "interaction": [
+      {
+        "run_id": "interaction-1",
+        "sha256": "6c02b51e85da406b1e7b4aed3fc85f381dabd5e470980d7eb4e58bde79fb09ae",
+        "status": "ok",
+        "passed": true,
+        "process_seconds": 13.291302213998279,
+        "peak_rss_bytes": 1826734080,
+        "build_seconds": 11.107225917003234,
+        "database_bytes": 48652288,
+        "errors": [],
+        "missing_roots": [],
+        "unavailable_roots": [],
+        "context_counts": {
+          "partial": 36
+        },
+        "diagnostic_counts": {
+          "coverage_limitation": 36
+        },
+        "oracle": {
+          "true_positives": 15,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "precision": 1.0,
+          "recall": 1.0
+        },
+        "query_count": 100,
+        "query_p95_seconds": 0.01562319700315129,
+        "failed_cases": [],
+        "query_failures": [],
+        "query_checks": {
+          "cases": {
+            "S01": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "S02-cites": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "S02-def": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "S03": {
+              "expected": "partial",
+              "observed": "partial",
+              "reasons": [
+                "depth_limit",
+                "uncertain_dependencies"
+              ]
+            }
+          },
+          "failures": [],
+          "false_complete": 0,
+          "max_response_bytes": 29133,
+          "median_response_bytes": 8401.5,
+          "passed": true,
+          "probes": {
+            "TemporalEliminationProbe!AlwaysElimination": {
+              "coverage": {
+                "depth": 1,
+                "edge_kind": null,
+                "operation": "references",
+                "reasons": [],
+                "status": "complete",
+                "subject": "TemporalEliminationProbe!AlwaysElimination"
+              },
+              "matches": 0,
+              "passed": true
+            }
+          },
+          "unnecessary_warnings": 0
+        }
+      },
+      {
+        "run_id": "interaction-2",
+        "sha256": "912b75f155475e54b3521da9f9f11f5c715f91755c94cb7b1747c83096f228bb",
+        "status": "ok",
+        "passed": true,
+        "process_seconds": 14.44430963099876,
+        "peak_rss_bytes": 1765232640,
+        "build_seconds": 11.905242052998801,
+        "database_bytes": 48652288,
+        "errors": [],
+        "missing_roots": [],
+        "unavailable_roots": [],
+        "context_counts": {
+          "partial": 36
+        },
+        "diagnostic_counts": {
+          "coverage_limitation": 36
+        },
+        "oracle": {
+          "true_positives": 15,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "precision": 1.0,
+          "recall": 1.0
+        },
+        "query_count": 100,
+        "query_p95_seconds": 0.02337125499616377,
+        "failed_cases": [],
+        "query_failures": [],
+        "query_checks": {
+          "cases": {
+            "S01": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "S02-cites": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "S02-def": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "S03": {
+              "expected": "partial",
+              "observed": "partial",
+              "reasons": [
+                "depth_limit",
+                "uncertain_dependencies"
+              ]
+            }
+          },
+          "failures": [],
+          "false_complete": 0,
+          "max_response_bytes": 29133,
+          "median_response_bytes": 8401.5,
+          "passed": true,
+          "probes": {
+            "TemporalEliminationProbe!AlwaysElimination": {
+              "coverage": {
+                "depth": 1,
+                "edge_kind": null,
+                "operation": "references",
+                "reasons": [],
+                "status": "complete",
+                "subject": "TemporalEliminationProbe!AlwaysElimination"
+              },
+              "matches": 0,
+              "passed": true
+            }
+          },
+          "unnecessary_warnings": 0
+        }
+      },
+      {
+        "run_id": "interaction-3",
+        "sha256": "2fa9ff85924a73c3c362f53a1256479f2b07a5e06254350e7610d3a64b74cc27",
+        "status": "ok",
+        "passed": true,
+        "process_seconds": 14.488190438001766,
+        "peak_rss_bytes": 1948233728,
+        "build_seconds": 12.202714569000818,
+        "database_bytes": 48611328,
+        "errors": [],
+        "missing_roots": [],
+        "unavailable_roots": [],
+        "context_counts": {
+          "partial": 36
+        },
+        "diagnostic_counts": {
+          "coverage_limitation": 36
+        },
+        "oracle": {
+          "true_positives": 15,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "precision": 1.0,
+          "recall": 1.0
+        },
+        "query_count": 100,
+        "query_p95_seconds": 0.020763653999892995,
+        "failed_cases": [],
+        "query_failures": [],
+        "query_checks": {
+          "cases": {
+            "S01": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "S02-cites": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "S02-def": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "S03": {
+              "expected": "partial",
+              "observed": "partial",
+              "reasons": [
+                "depth_limit",
+                "uncertain_dependencies"
+              ]
+            }
+          },
+          "failures": [],
+          "false_complete": 0,
+          "max_response_bytes": 29133,
+          "median_response_bytes": 8401.5,
+          "passed": true,
+          "probes": {
+            "TemporalEliminationProbe!AlwaysElimination": {
+              "coverage": {
+                "depth": 1,
+                "edge_kind": null,
+                "operation": "references",
+                "reasons": [],
+                "status": "complete",
+                "subject": "TemporalEliminationProbe!AlwaysElimination"
+              },
+              "matches": 0,
+              "passed": true
+            }
+          },
+          "unnecessary_warnings": 0
+        }
+      }
+    ],
+    "composition": [
+      {
+        "run_id": "composition-1",
+        "sha256": "143a4a62f26e759ecffffc78d4edf92e1f9d5936b896b49c1a9e5ad8498c3d51",
+        "status": "ok",
+        "passed": true,
+        "process_seconds": 505.3594017659998,
+        "peak_rss_bytes": 4740050944,
+        "build_seconds": 475.3333801510016,
+        "database_bytes": 3116908544,
+        "errors": [],
+        "missing_roots": [],
+        "unavailable_roots": [],
+        "context_counts": {
+          "partial": 380
+        },
+        "diagnostic_counts": {
+          "coverage_limitation": 734
+        },
+        "oracle": {
+          "true_positives": 3,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "precision": 1.0,
+          "recall": 1.0
+        },
+        "query_count": 100,
+        "query_p95_seconds": 0.3962788700009696,
+        "failed_cases": [],
+        "query_failures": [],
+        "query_checks": {
+          "cases": {
+            "S04-a": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "S04-b": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "S04-c": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "S04-negative": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            }
+          },
+          "failures": [],
+          "false_complete": 0,
+          "max_response_bytes": 35813,
+          "median_response_bytes": 31477.0,
+          "passed": true,
+          "probes": {
+            "Communication!CommRetire": {
+              "coverage": {
+                "depth": 1,
+                "edge_kind": null,
+                "operation": "references",
+                "reasons": [
+                  "skipped_instance_body"
+                ],
+                "status": "partial",
+                "subject": "Communication!CommRetire"
+              },
+              "matches": 5,
+              "passed": true
+            },
+            "CompositionChannelFamily!FamilyKernel!EO!Winner": {
+              "passed": true,
+              "path": [
+                "FamilyKernel",
+                "EO",
+                "CommunicationOrder!Winner"
+              ]
+            },
+            "CompositionChannelObservation!FamilyObservation!EO!Winner": {
+              "passed": true,
+              "path": [
+                "FamilyObservation",
+                "EO",
+                "CommunicationOrder!Winner"
+              ]
+            },
+            "CompositionJointChannelKernelProofBinding!KernelProof!EO!Winner": {
+              "passed": true,
+              "path": [
+                "KernelProof",
+                "EO",
+                "CommunicationOrder!Winner"
+              ]
+            }
+          },
+          "unnecessary_warnings": 0
+        }
+      },
+      {
+        "run_id": "composition-2",
+        "sha256": "670026052381a09aef89f0377e016885a69ea7b9ba499340a1e82c919289be6b",
+        "status": "ok",
+        "passed": true,
+        "process_seconds": 510.44820069799607,
+        "peak_rss_bytes": 4893241344,
+        "build_seconds": 476.0998168869992,
+        "database_bytes": 3117375488,
+        "errors": [],
+        "missing_roots": [],
+        "unavailable_roots": [],
+        "context_counts": {
+          "partial": 380
+        },
+        "diagnostic_counts": {
+          "coverage_limitation": 734
+        },
+        "oracle": {
+          "true_positives": 3,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "precision": 1.0,
+          "recall": 1.0
+        },
+        "query_count": 100,
+        "query_p95_seconds": 0.3628607579958043,
+        "failed_cases": [],
+        "query_failures": [],
+        "query_checks": {
+          "cases": {
+            "S04-a": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "S04-b": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "S04-c": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "S04-negative": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            }
+          },
+          "failures": [],
+          "false_complete": 0,
+          "max_response_bytes": 35813,
+          "median_response_bytes": 31477.0,
+          "passed": true,
+          "probes": {
+            "Communication!CommRetire": {
+              "coverage": {
+                "depth": 1,
+                "edge_kind": null,
+                "operation": "references",
+                "reasons": [
+                  "skipped_instance_body"
+                ],
+                "status": "partial",
+                "subject": "Communication!CommRetire"
+              },
+              "matches": 5,
+              "passed": true
+            },
+            "CompositionChannelFamily!FamilyKernel!EO!Winner": {
+              "passed": true,
+              "path": [
+                "FamilyKernel",
+                "EO",
+                "CommunicationOrder!Winner"
+              ]
+            },
+            "CompositionChannelObservation!FamilyObservation!EO!Winner": {
+              "passed": true,
+              "path": [
+                "FamilyObservation",
+                "EO",
+                "CommunicationOrder!Winner"
+              ]
+            },
+            "CompositionJointChannelKernelProofBinding!KernelProof!EO!Winner": {
+              "passed": true,
+              "path": [
+                "KernelProof",
+                "EO",
+                "CommunicationOrder!Winner"
+              ]
+            }
+          },
+          "unnecessary_warnings": 0
+        }
+      },
+      {
+        "run_id": "composition-3",
+        "sha256": "71b114138943fd8df0fa83297344fcf629f842728b5f6528d3668407adb13f4a",
+        "status": "ok",
+        "passed": true,
+        "process_seconds": 493.9845894310056,
+        "peak_rss_bytes": 4786114560,
+        "build_seconds": 457.8441196909989,
+        "database_bytes": 3116843008,
+        "errors": [],
+        "missing_roots": [],
+        "unavailable_roots": [],
+        "context_counts": {
+          "partial": 380
+        },
+        "diagnostic_counts": {
+          "coverage_limitation": 734
+        },
+        "oracle": {
+          "true_positives": 3,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "precision": 1.0,
+          "recall": 1.0
+        },
+        "query_count": 100,
+        "query_p95_seconds": 0.3568733819993213,
+        "failed_cases": [],
+        "query_failures": [],
+        "query_checks": {
+          "cases": {
+            "S04-a": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "S04-b": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "S04-c": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "S04-negative": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            }
+          },
+          "failures": [],
+          "false_complete": 0,
+          "max_response_bytes": 35813,
+          "median_response_bytes": 31477.0,
+          "passed": true,
+          "probes": {
+            "Communication!CommRetire": {
+              "coverage": {
+                "depth": 1,
+                "edge_kind": null,
+                "operation": "references",
+                "reasons": [
+                  "skipped_instance_body"
+                ],
+                "status": "partial",
+                "subject": "Communication!CommRetire"
+              },
+              "matches": 5,
+              "passed": true
+            },
+            "CompositionChannelFamily!FamilyKernel!EO!Winner": {
+              "passed": true,
+              "path": [
+                "FamilyKernel",
+                "EO",
+                "CommunicationOrder!Winner"
+              ]
+            },
+            "CompositionChannelObservation!FamilyObservation!EO!Winner": {
+              "passed": true,
+              "path": [
+                "FamilyObservation",
+                "EO",
+                "CommunicationOrder!Winner"
+              ]
+            },
+            "CompositionJointChannelKernelProofBinding!KernelProof!EO!Winner": {
+              "passed": true,
+              "path": [
+                "KernelProof",
+                "EO",
+                "CommunicationOrder!Winner"
+              ]
+            }
+          },
+          "unnecessary_warnings": 0
+        }
+      }
+    ],
+    "communication": [
+      {
+        "run_id": "communication-1",
+        "sha256": "25518161ab8ec03a89547b2b192fb9f223cadc053eb74d988421380a3a271965",
+        "status": "ok",
+        "passed": true,
+        "process_seconds": 110.73280574999808,
+        "peak_rss_bytes": 4495368192,
+        "build_seconds": 100.93730548000167,
+        "database_bytes": 611749888,
+        "errors": [],
+        "missing_roots": [],
+        "unavailable_roots": [],
+        "context_counts": {
+          "partial": 161
+        },
+        "diagnostic_counts": {
+          "coverage_limitation": 268
+        },
+        "oracle": {
+          "true_positives": 4,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "precision": 1.0,
+          "recall": 1.0
+        },
+        "query_count": 100,
+        "query_p95_seconds": 0.09014545899844961,
+        "failed_cases": [],
+        "query_failures": [],
+        "query_checks": {
+          "cases": {
+            "communication-ChannelStore": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "communication-ChannelStoreAcquireTypes": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "communication-ChannelStoreInitProof": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "communication-ChannelStoreOrderProof": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            }
+          },
+          "failures": [],
+          "false_complete": 0,
+          "max_response_bytes": 1603,
+          "median_response_bytes": 1495.0,
+          "passed": true,
+          "probes": {
+            "CommunicationAcquisitionEnabled!AcquisitionWitness!WitnessExistence": {
+              "passed": true,
+              "tokens": [
+                "WitnessExistence"
+              ]
+            },
+            "CommunicationDataEnabled!DataWitness!WitnessExistence": {
+              "passed": true,
+              "tokens": [
+                "WitnessExistence"
+              ]
+            },
+            "CommunicationServiceEnabled!ServiceWitness!WitnessExistence": {
+              "passed": true,
+              "tokens": [
+                "WitnessExistence"
+              ]
+            },
+            "CommunicationServiceStageMath!ServiceOutputAfter": {
+              "passed": true,
+              "tokens": [
+                "ServiceOutputAfter"
+              ]
+            },
+            "CommunicationTimeoutEnabled!TimeoutWitness!WitnessExistence": {
+              "passed": true,
+              "tokens": [
+                "WitnessExistence"
+              ]
+            }
+          },
+          "unnecessary_warnings": 0
+        }
+      },
+      {
+        "run_id": "communication-2",
+        "sha256": "c2f3205683dde43d91bb8a363e7d78b21c6d992bb3d90fe26623f25ba9b51fdb",
+        "status": "ok",
+        "passed": true,
+        "process_seconds": 107.26600488099939,
+        "peak_rss_bytes": 4595564544,
+        "build_seconds": 98.44271051599935,
+        "database_bytes": 611762176,
+        "errors": [],
+        "missing_roots": [],
+        "unavailable_roots": [],
+        "context_counts": {
+          "partial": 161
+        },
+        "diagnostic_counts": {
+          "coverage_limitation": 268
+        },
+        "oracle": {
+          "true_positives": 4,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "precision": 1.0,
+          "recall": 1.0
+        },
+        "query_count": 100,
+        "query_p95_seconds": 0.08955581700138282,
+        "failed_cases": [],
+        "query_failures": [],
+        "query_checks": {
+          "cases": {
+            "communication-ChannelStore": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "communication-ChannelStoreAcquireTypes": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "communication-ChannelStoreInitProof": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "communication-ChannelStoreOrderProof": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            }
+          },
+          "failures": [],
+          "false_complete": 0,
+          "max_response_bytes": 1603,
+          "median_response_bytes": 1495.0,
+          "passed": true,
+          "probes": {
+            "CommunicationAcquisitionEnabled!AcquisitionWitness!WitnessExistence": {
+              "passed": true,
+              "tokens": [
+                "WitnessExistence"
+              ]
+            },
+            "CommunicationDataEnabled!DataWitness!WitnessExistence": {
+              "passed": true,
+              "tokens": [
+                "WitnessExistence"
+              ]
+            },
+            "CommunicationServiceEnabled!ServiceWitness!WitnessExistence": {
+              "passed": true,
+              "tokens": [
+                "WitnessExistence"
+              ]
+            },
+            "CommunicationServiceStageMath!ServiceOutputAfter": {
+              "passed": true,
+              "tokens": [
+                "ServiceOutputAfter"
+              ]
+            },
+            "CommunicationTimeoutEnabled!TimeoutWitness!WitnessExistence": {
+              "passed": true,
+              "tokens": [
+                "WitnessExistence"
+              ]
+            }
+          },
+          "unnecessary_warnings": 0
+        }
+      },
+      {
+        "run_id": "communication-3",
+        "sha256": "fb339dcb6e7af6bec78efbc3e7cad7b1abae05e15b9d41d8e658ba9b67e6cdb3",
+        "status": "ok",
+        "passed": true,
+        "process_seconds": 109.71491553099622,
+        "peak_rss_bytes": 4839395328,
+        "build_seconds": 100.15934057400591,
+        "database_bytes": 611639296,
+        "errors": [],
+        "missing_roots": [],
+        "unavailable_roots": [],
+        "context_counts": {
+          "partial": 161
+        },
+        "diagnostic_counts": {
+          "coverage_limitation": 268
+        },
+        "oracle": {
+          "true_positives": 4,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "precision": 1.0,
+          "recall": 1.0
+        },
+        "query_count": 100,
+        "query_p95_seconds": 0.09055160699790576,
+        "failed_cases": [],
+        "query_failures": [],
+        "query_checks": {
+          "cases": {
+            "communication-ChannelStore": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "communication-ChannelStoreAcquireTypes": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "communication-ChannelStoreInitProof": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "communication-ChannelStoreOrderProof": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            }
+          },
+          "failures": [],
+          "false_complete": 0,
+          "max_response_bytes": 1603,
+          "median_response_bytes": 1495.0,
+          "passed": true,
+          "probes": {
+            "CommunicationAcquisitionEnabled!AcquisitionWitness!WitnessExistence": {
+              "passed": true,
+              "tokens": [
+                "WitnessExistence"
+              ]
+            },
+            "CommunicationDataEnabled!DataWitness!WitnessExistence": {
+              "passed": true,
+              "tokens": [
+                "WitnessExistence"
+              ]
+            },
+            "CommunicationServiceEnabled!ServiceWitness!WitnessExistence": {
+              "passed": true,
+              "tokens": [
+                "WitnessExistence"
+              ]
+            },
+            "CommunicationServiceStageMath!ServiceOutputAfter": {
+              "passed": true,
+              "tokens": [
+                "ServiceOutputAfter"
+              ]
+            },
+            "CommunicationTimeoutEnabled!TimeoutWitness!WitnessExistence": {
+              "passed": true,
+              "tokens": [
+                "WitnessExistence"
+              ]
+            }
+          },
+          "unnecessary_warnings": 0
+        }
+      }
+    ],
+    "lifecycle": [
+      {
+        "run_id": "lifecycle-1",
+        "sha256": "78831a1d5017dfc164bce45bc930071c76e7ae3ee6980290bf53090f2955b338",
+        "status": "ok",
+        "passed": true,
+        "process_seconds": 25.036822670997935,
+        "peak_rss_bytes": 2148663296,
+        "build_seconds": 20.4228508610031,
+        "database_bytes": 106569728,
+        "errors": [],
+        "missing_roots": [],
+        "unavailable_roots": [],
+        "context_counts": {
+          "partial": 55
+        },
+        "diagnostic_counts": {
+          "coverage_limitation": 55
+        },
+        "oracle": {
+          "true_positives": 4,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "precision": 1.0,
+          "recall": 1.0
+        },
+        "query_count": 100,
+        "query_p95_seconds": 0.040293787998962216,
+        "failed_cases": [],
+        "query_failures": [],
+        "query_checks": {
+          "cases": {
+            "lifecycle-CheckpointChronologyProof": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "lifecycle-CheckpointEpisodeAuthorizationProof": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "lifecycle-CheckpointExitEndpointProof": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "lifecycle-CheckpointExitEndpointScenario": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            }
+          },
+          "failures": [],
+          "false_complete": 0,
+          "max_response_bytes": 1563,
+          "median_response_bytes": 1525.0,
+          "passed": true,
+          "probes": {},
+          "unnecessary_warnings": 0
+        }
+      },
+      {
+        "run_id": "lifecycle-2",
+        "sha256": "1c845ced6925136ee19dbf897619b89601eefddbb06bf40ea46cbfee30a708ba",
+        "status": "ok",
+        "passed": true,
+        "process_seconds": 25.18371552899771,
+        "peak_rss_bytes": 2064990208,
+        "build_seconds": 20.44691254800273,
+        "database_bytes": 106479616,
+        "errors": [],
+        "missing_roots": [],
+        "unavailable_roots": [],
+        "context_counts": {
+          "partial": 55
+        },
+        "diagnostic_counts": {
+          "coverage_limitation": 55
+        },
+        "oracle": {
+          "true_positives": 4,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "precision": 1.0,
+          "recall": 1.0
+        },
+        "query_count": 100,
+        "query_p95_seconds": 0.04209499699936714,
+        "failed_cases": [],
+        "query_failures": [],
+        "query_checks": {
+          "cases": {
+            "lifecycle-CheckpointChronologyProof": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "lifecycle-CheckpointEpisodeAuthorizationProof": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "lifecycle-CheckpointExitEndpointProof": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "lifecycle-CheckpointExitEndpointScenario": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            }
+          },
+          "failures": [],
+          "false_complete": 0,
+          "max_response_bytes": 1563,
+          "median_response_bytes": 1525.0,
+          "passed": true,
+          "probes": {},
+          "unnecessary_warnings": 0
+        }
+      },
+      {
+        "run_id": "lifecycle-3",
+        "sha256": "e97f3427841de4d4a4b0b51487904201f30da1534b9452f36f0f6dea748c54cf",
+        "status": "ok",
+        "passed": true,
+        "process_seconds": 25.486591555003542,
+        "peak_rss_bytes": 2037272576,
+        "build_seconds": 20.782385006998084,
+        "database_bytes": 106508288,
+        "errors": [],
+        "missing_roots": [],
+        "unavailable_roots": [],
+        "context_counts": {
+          "partial": 55
+        },
+        "diagnostic_counts": {
+          "coverage_limitation": 55
+        },
+        "oracle": {
+          "true_positives": 4,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "precision": 1.0,
+          "recall": 1.0
+        },
+        "query_count": 100,
+        "query_p95_seconds": 0.0408124450041214,
+        "failed_cases": [],
+        "query_failures": [],
+        "query_checks": {
+          "cases": {
+            "lifecycle-CheckpointChronologyProof": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "lifecycle-CheckpointEpisodeAuthorizationProof": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "lifecycle-CheckpointExitEndpointProof": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "lifecycle-CheckpointExitEndpointScenario": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            }
+          },
+          "failures": [],
+          "false_complete": 0,
+          "max_response_bytes": 1563,
+          "median_response_bytes": 1525.0,
+          "passed": true,
+          "probes": {},
+          "unnecessary_warnings": 0
+        }
+      }
+    ],
+    "synchronization": [
+      {
+        "run_id": "synchronization-1",
+        "sha256": "8dff96f2c48e70f59c8f14d324fcebb2f0fb2d901cc5a0bde64b430abb7a75ef",
+        "status": "ok",
+        "passed": true,
+        "process_seconds": 36.514383582005394,
+        "peak_rss_bytes": 2078556160,
+        "build_seconds": 25.87819996500184,
+        "database_bytes": 144805888,
+        "errors": [],
+        "missing_roots": [],
+        "unavailable_roots": [],
+        "context_counts": {
+          "partial": 90
+        },
+        "diagnostic_counts": {
+          "coverage_limitation": 109
+        },
+        "oracle": {
+          "true_positives": 4,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "precision": 1.0,
+          "recall": 1.0
+        },
+        "query_count": 100,
+        "query_p95_seconds": 0.10642956700030481,
+        "failed_cases": [],
+        "query_failures": [],
+        "query_checks": {
+          "cases": {
+            "synchronization-Admission": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "synchronization-AdmissionCapacity": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "synchronization-AdmissionCapacityProof": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "synchronization-AdmissionCapacityScenario": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            }
+          },
+          "failures": [],
+          "false_complete": 0,
+          "max_response_bytes": 2134,
+          "median_response_bytes": 1777.5,
+          "passed": true,
+          "probes": {},
+          "unnecessary_warnings": 0
+        }
+      },
+      {
+        "run_id": "synchronization-2",
+        "sha256": "3acd9f1d59310799e89caf308c95de277d433572009ff5f687ab1f36c07787d6",
+        "status": "ok",
+        "passed": true,
+        "process_seconds": 35.46532462199684,
+        "peak_rss_bytes": 2183786496,
+        "build_seconds": 25.694738293001137,
+        "database_bytes": 144908288,
+        "errors": [],
+        "missing_roots": [],
+        "unavailable_roots": [],
+        "context_counts": {
+          "partial": 90
+        },
+        "diagnostic_counts": {
+          "coverage_limitation": 109
+        },
+        "oracle": {
+          "true_positives": 4,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "precision": 1.0,
+          "recall": 1.0
+        },
+        "query_count": 100,
+        "query_p95_seconds": 0.10752046899870038,
+        "failed_cases": [],
+        "query_failures": [],
+        "query_checks": {
+          "cases": {
+            "synchronization-Admission": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "synchronization-AdmissionCapacity": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "synchronization-AdmissionCapacityProof": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "synchronization-AdmissionCapacityScenario": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            }
+          },
+          "failures": [],
+          "false_complete": 0,
+          "max_response_bytes": 2134,
+          "median_response_bytes": 1777.5,
+          "passed": true,
+          "probes": {},
+          "unnecessary_warnings": 0
+        }
+      },
+      {
+        "run_id": "synchronization-3",
+        "sha256": "304ebbc9b709605ae13a26f7aa4fd76b2a2ec041544742a6d63789e9d37e14c1",
+        "status": "ok",
+        "passed": true,
+        "process_seconds": 36.36776293999719,
+        "peak_rss_bytes": 1974296576,
+        "build_seconds": 26.524988839999423,
+        "database_bytes": 144769024,
+        "errors": [],
+        "missing_roots": [],
+        "unavailable_roots": [],
+        "context_counts": {
+          "partial": 90
+        },
+        "diagnostic_counts": {
+          "coverage_limitation": 109
+        },
+        "oracle": {
+          "true_positives": 4,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "precision": 1.0,
+          "recall": 1.0
+        },
+        "query_count": 100,
+        "query_p95_seconds": 0.10581498999817995,
+        "failed_cases": [],
+        "query_failures": [],
+        "query_checks": {
+          "cases": {
+            "synchronization-Admission": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "synchronization-AdmissionCapacity": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "synchronization-AdmissionCapacityProof": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "synchronization-AdmissionCapacityScenario": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            }
+          },
+          "failures": [],
+          "false_complete": 0,
+          "max_response_bytes": 2134,
+          "median_response_bytes": 1777.5,
+          "passed": true,
+          "probes": {},
+          "unnecessary_warnings": 0
+        }
+      }
+    ],
+    "faults": [
+      {
+        "run_id": "faults-1",
+        "sha256": "347fe3a3af95b7622e69c8e3881e2eab0433dff34a67f4c28e8b0ed604133d00",
+        "status": "ok",
+        "passed": true,
+        "process_seconds": 4.088294798995776,
+        "peak_rss_bytes": 935993344,
+        "build_seconds": 1.894112932997814,
+        "database_bytes": 5144576,
+        "errors": [],
+        "missing_roots": [],
+        "unavailable_roots": [],
+        "context_counts": {
+          "partial": 15
+        },
+        "diagnostic_counts": {
+          "coverage_limitation": 15
+        },
+        "oracle": {
+          "true_positives": 4,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "precision": 1.0,
+          "recall": 1.0
+        },
+        "query_count": 100,
+        "query_p95_seconds": 0.020588480001606513,
+        "failed_cases": [],
+        "query_failures": [],
+        "query_checks": {
+          "cases": {
+            "faults-FaultContainment": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "faults-FaultContainmentFinite": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "faults-FaultContainmentProof": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "faults-FaultContainmentScenarios": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            }
+          },
+          "failures": [],
+          "false_complete": 0,
+          "max_response_bytes": 1897,
+          "median_response_bytes": 1490.0,
+          "passed": true,
+          "probes": {},
+          "unnecessary_warnings": 0
+        }
+      },
+      {
+        "run_id": "faults-2",
+        "sha256": "9d75445684d38de6c21ac276972eabb16ad32719871d5d4ce8c88a15d50340f9",
+        "status": "ok",
+        "passed": true,
+        "process_seconds": 4.460056969997822,
+        "peak_rss_bytes": 861515776,
+        "build_seconds": 1.9041998609973234,
+        "database_bytes": 5128192,
+        "errors": [],
+        "missing_roots": [],
+        "unavailable_roots": [],
+        "context_counts": {
+          "partial": 15
+        },
+        "diagnostic_counts": {
+          "coverage_limitation": 15
+        },
+        "oracle": {
+          "true_positives": 4,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "precision": 1.0,
+          "recall": 1.0
+        },
+        "query_count": 100,
+        "query_p95_seconds": 0.020724322996102273,
+        "failed_cases": [],
+        "query_failures": [],
+        "query_checks": {
+          "cases": {
+            "faults-FaultContainment": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "faults-FaultContainmentFinite": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "faults-FaultContainmentProof": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "faults-FaultContainmentScenarios": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            }
+          },
+          "failures": [],
+          "false_complete": 0,
+          "max_response_bytes": 1897,
+          "median_response_bytes": 1490.0,
+          "passed": true,
+          "probes": {},
+          "unnecessary_warnings": 0
+        }
+      },
+      {
+        "run_id": "faults-3",
+        "sha256": "67f133fb058efe567ee8ac7a8a798713dc500ae90f8df446491354ab46a2b480",
+        "status": "ok",
+        "passed": true,
+        "process_seconds": 3.7931602410026244,
+        "peak_rss_bytes": 914087936,
+        "build_seconds": 1.794215122004971,
+        "database_bytes": 5140480,
+        "errors": [],
+        "missing_roots": [],
+        "unavailable_roots": [],
+        "context_counts": {
+          "partial": 15
+        },
+        "diagnostic_counts": {
+          "coverage_limitation": 15
+        },
+        "oracle": {
+          "true_positives": 4,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "precision": 1.0,
+          "recall": 1.0
+        },
+        "query_count": 100,
+        "query_p95_seconds": 0.019999454001663253,
+        "failed_cases": [],
+        "query_failures": [],
+        "query_checks": {
+          "cases": {
+            "faults-FaultContainment": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "faults-FaultContainmentFinite": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "faults-FaultContainmentProof": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            },
+            "faults-FaultContainmentScenarios": {
+              "expected": "complete",
+              "observed": "complete",
+              "reasons": []
+            }
+          },
+          "failures": [],
+          "false_complete": 0,
+          "max_response_bytes": 1897,
+          "median_response_bytes": 1490.0,
+          "passed": true,
+          "probes": {},
+          "unnecessary_warnings": 0
+        }
+      }
+    ]
+  },
+  "incremental": {
+    "S05-leaf": {
+      "status": "ok",
+      "passed": true,
+      "process_seconds": 42.02147467600298,
+      "process_peak_rss_bytes": 585650176,
+      "baseline_seconds": 29.39998172599735,
+      "peak_rss_bytes": 361074688,
+      "seconds": 8.703246851997392,
+      "evidence": {
+        "after": "stale",
+        "before": "current",
+        "job_id": "7af7464ca0b7459895921825881b205d",
+        "outcome": "passed"
+      },
+      "reanalysed": 1,
+      "reused": 35,
+      "sha256": "609f733271d3ee750369ded5d60bd8d34c562e765e4acd5d3b626f0fcff35c66",
+      "consumers": [
+        "models/interaction/ArbitrationProbe.tla"
+      ],
+      "historical_stale": true
+    },
+    "S05-import": {
+      "status": "ok",
+      "passed": true,
+      "process_seconds": 65.4180204239965,
+      "process_peak_rss_bytes": 784076800,
+      "baseline_seconds": 30.26154522300203,
+      "peak_rss_bytes": 784076800,
+      "seconds": 30.950555146002444,
+      "evidence": {
+        "after": "stale",
+        "before": "current",
+        "job_id": "0b247203c90e49c3920dfd121211f872",
+        "outcome": "passed"
+      },
+      "reanalysed": 33,
+      "reused": 3,
+      "sha256": "8e71090eb143d09f4fce8ecab39553b019b93e3681ddaf5f38e9a3d0e5bea763",
+      "consumers": [
+        "models/interaction/Receive.tla",
+        "models/interaction/ReceiveActionFacts.tla",
+        "models/interaction/ReceiveAuthorizationSafetyProof.tla",
+        "models/interaction/ReceiveChronologyAdvanceProof.tla",
+        "models/interaction/ReceiveChronologyCaptureProof.tla",
+        "models/interaction/ReceiveChronologyFacts.tla",
+        "models/interaction/ReceiveChronologyFrameProof.tla",
+        "models/interaction/ReceiveChronologyOfferProof.tla",
+        "models/interaction/ReceiveChronologyProducerProof.tla",
+        "models/interaction/ReceiveChronologyProof.tla",
+        "models/interaction/ReceiveControlFacts.tla",
+        "models/interaction/ReceiveCopySafetyProof.tla",
+        "models/interaction/ReceiveCountProof.tla",
+        "models/interaction/ReceiveDataFacts.tla",
+        "models/interaction/ReceiveDomainProof.tla",
+        "models/interaction/ReceiveFinite.tla",
+        "models/interaction/ReceiveFrames.tla",
+        "models/interaction/ReceiveGateDataProof.tla",
+        "models/interaction/ReceiveGateLifetimeProof.tla",
+        "models/interaction/ReceiveGateProof.tla",
+        "models/interaction/ReceiveGateStateProof.tla",
+        "models/interaction/ReceiveInvariant.tla",
+        "models/interaction/ReceiveProgress.tla",
+        "models/interaction/ReceiveProgressFacts.tla",
+        "models/interaction/ReceiveProtocolProof.tla",
+        "models/interaction/ReceiveRetirementProof.tla",
+        "models/interaction/ReceiveSafety.tla",
+        "models/interaction/ReceiveSelectionSafetyProof.tla",
+        "models/interaction/ReceiveStageDataProof.tla",
+        "models/interaction/ReceiveStageFacts.tla",
+        "models/interaction/ReceiveStageOfferProof.tla",
+        "models/interaction/ReceiveStageProof.tla",
+        "models/interaction/ReceiveStageReturnProof.tla"
+      ],
+      "historical_stale": true
+    }
+  }
+}

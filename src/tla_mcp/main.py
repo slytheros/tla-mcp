@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from functools import cached_property
 from typing import Any
 
@@ -12,7 +12,10 @@ from tla_mcp.config import validate_config
 from tla_mcp.domain import (
     SCHEMA_VERSION,
     Completeness,
+    CoverageDetails,
     Diagnostic,
+    DiagnosticCode,
+    QueryCoverage,
     QueryPage,
     Severity,
     Snapshot,
@@ -59,6 +62,8 @@ class Response:
     depth_truncated: bool = False
     stale: bool | None = False
     schema_version: int = SCHEMA_VERSION
+    coverage_details: dict[str, CoverageDetails] = field(default_factory=dict)
+    query_coverage: QueryCoverage | None = None
 
 
 @dataclass(frozen=True)
@@ -138,9 +143,17 @@ class WorkspaceService:
         except (ValueError, OSError) as exc:
             return _CurrentInputs(None, diagnostic=Diagnostic('freshness_unavailable', Severity.WARNING, str(exc)))
 
-    def _response(self, current: _CurrentInputs, page: QueryPage) -> Response:
+    def _response(self, current: _CurrentInputs, page: QueryPage, *, concise: bool = False) -> Response:
         stale = page.snapshot_id != current.snapshot_id if current.snapshot_id is not None else None
         diagnostics = list(page.diagnostics)
+        query = page.query_coverage
+        if query and stale is not False:
+            reason = 'stale_snapshot' if stale else 'freshness_unavailable'
+            query = replace(query, status='unknown', reasons=(*query.reasons, reason))
+        if concise and query:
+            # The summary carries the relevant gaps. Retain actionable query diagnostics.
+            diagnostics = [d for d in diagnostics if d.code not in DiagnosticCode and d.code != 'context_scope'
+                           or d.severity == Severity.ERROR]
         if current.diagnostic is not None:
             diagnostics.append(current.diagnostic)
         elif stale:
@@ -149,7 +162,8 @@ class WorkspaceService:
         return Response(page.snapshot_id, self.store.workspace_id, current.snapshot_id, page.completeness,
                         [_item(item) for item in page.items], [asdict(d) for d in diagnostics], page.next_cursor,
                         list(page.context_ids), list(page.context_coverage), page.page_truncated,
-                        page.depth_truncated, stale)
+                        page.depth_truncated, stale, coverage_details={} if concise else page.coverage_details,
+                        query_coverage=query)
 
     def workspace_status(self, snapshot_id: str | None = None) -> Response:
         current = self._current()
@@ -171,7 +185,8 @@ class WorkspaceService:
                 completeness = next(iter(statuses)) if len(statuses) == 1 else (
                     Completeness.PARTIAL if statuses else Completeness.COMPLETE)
                 page = QueryPage(selected.id, (), reader.diagnostics(ids), completeness,
-                                 context_ids=ids, context_coverage=reader.contexts)
+                                 context_ids=ids, context_coverage=reader.contexts,
+                                 coverage_details=reader.coverage_details)
                 response = self._response(current, page)
                 modules = reader.context_modules
         response.items = [{'context_id': key, 'root_module': module} for key, module in modules]
@@ -193,34 +208,37 @@ class WorkspaceService:
         return selected.id, current
 
     def search_symbols(self, text: str, snapshot_id: str | None = None, context_id: str | None = None,
-                       limit: int = 50, cursor: str | None = None) -> Response:
+                       limit: int = 50, cursor: str | None = None, *, concise: bool = False) -> Response:
         selected, current = self._snapshot(snapshot_id)
         page = self.queries.search(selected, text, limit, cursor, context_id=context_id)
-        return self._response(current, page)
+        return self._response(current, page, concise=concise)
 
     def get_definition(self, selector: str, snapshot_id: str | None = None, context_id: str | None = None,
-                       limit: int = 50, cursor: str | None = None) -> Response:
+                       limit: int = 50, cursor: str | None = None, *, concise: bool = False) -> Response:
         selected, current = self._snapshot(snapshot_id)
         page = self.queries.definition(selected, selector, context_id, limit=limit, cursor=cursor)
-        return self._response(current, page)
+        return self._response(current, page, concise=concise)
 
     def _graph(self, operation: str, selector: str, snapshot_id: str | None, context_id: str | None,
-               depth: int, limit: int, cursor: str | None) -> Response:
+               depth: int, limit: int, cursor: str | None, *, concise: bool, edge_kind: str | None = None) -> Response:
         selected, current = self._snapshot(snapshot_id)
-        page = self.queries.navigate(selected, selector, operation, context_id, depth, limit, cursor)
-        return self._response(current, page)
+        page = self.queries.navigate(selected, selector, operation, context_id, depth, limit, cursor,
+                                     edge_kind=edge_kind)
+        return self._response(current, page, concise=concise)
 
     def get_references(self, selector: str, snapshot_id: str | None = None, context_id: str | None = None,
-                       limit: int = 50, cursor: str | None = None) -> Response:
-        return self._graph('references', selector, snapshot_id, context_id, 1, limit, cursor)
+                       limit: int = 50, cursor: str | None = None, *, concise: bool = False) -> Response:
+        return self._graph('references', selector, snapshot_id, context_id, 1, limit, cursor, concise=concise)
 
     def get_dependencies(self, selector: str, snapshot_id: str | None = None, context_id: str | None = None,
-                         depth: int = 2, limit: int = 50, cursor: str | None = None) -> Response:
-        return self._graph('dependencies', selector, snapshot_id, context_id, depth, limit, cursor)
+                         depth: int = 2, limit: int = 50, cursor: str | None = None, *,
+                         edge_kind: str | None = None, concise: bool = False) -> Response:
+        return self._graph('dependencies', selector, snapshot_id, context_id, depth, limit, cursor,
+                           concise=concise, edge_kind=edge_kind)
 
     def analyse_impact(self, selector: str, snapshot_id: str | None = None, context_id: str | None = None,
-                       depth: int = 2, limit: int = 50, cursor: str | None = None) -> Response:
-        return self._graph('impact', selector, snapshot_id, context_id, depth, limit, cursor)
+                       depth: int = 2, limit: int = 50, cursor: str | None = None, *, concise: bool = False) -> Response:
+        return self._graph('impact', selector, snapshot_id, context_id, depth, limit, cursor, concise=concise)
 
     def get_proof_context(self, target: str, snapshot_id: str | None = None, context_id: str | None = None,
                           limit: int = 50, cursor: str | None = None, job_id: str | None = None) -> Response:

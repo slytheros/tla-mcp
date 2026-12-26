@@ -9,9 +9,11 @@ import java.nio.file.Path;
 import java.util.Base64;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.StringJoiner;
 import tla2sany.drivers.SANY;
 import tla2sany.modanalyzer.SpecObj;
 import tla2sany.st.Location;
+import tla2sany.st.TreeNode;
 import util.SimpleFilenameToStream;
 
 /** Emit a stream of declarations and edges, without expanding the semantic DAG into a tree. */
@@ -39,10 +41,66 @@ public final class SanyGraph implements ASTConstants {
     }
 
     private static String span(SemanticNode node) {
-        Location location = node.getLocation();
+        return span(node.getLocation());
+    }
+
+    private static String span(Location location) {
         int[] c = location.getCoordinates();
-        if (c[0] <= 0) return "";
+        if (c[0] <= 0 || c[1] <= 0 || c[2] < c[0] || c[3] <= 0) return "";
         return location.source() + ":" + c[0] + ":" + c[1] + ":" + c[2] + ":" + c[3];
+    }
+
+    // Only immediate syntax children are candidates. Searching the expression for
+    // a spelling can pick an operator belonging to a nested application instead.
+    private static String operatorSite(OpApplNode app) {
+        TreeNode tree = app.getTreeNode();
+        if (tree == null) return "";
+        if ("N_OpApplication".equals(tree.getImage())) {
+            TreeNode[] call = tree.heirs();
+            if (call == null || call.length != 2 || !"N_GeneralId".equals(call[0].getImage())
+                    || !"N_OpArgs".equals(call[1].getImage())) return "";
+            tree = call[0];
+        }
+        String syntax = tree.getImage();
+        int index = switch (syntax) {
+            case "N_InfixExpr", "N_PostfixExpr", "N_FcnAppl", "N_RecordComponent" -> 1;
+            case "N_PrefixExpr", "N_BoundedQuant", "N_UnboundQuant", "N_UnboundedQuant", "N_IfThenElse" -> 0;
+            case "N_GeneralId" -> 1;
+            default -> -1;
+        };
+        if (index < 0) return "";
+        TreeNode[] children = tree.heirs();
+        if (children == null || children.length <= index || children[index] == null) return "";
+        TreeNode token = children[index];
+        if (syntax.equals("N_GeneralId") && !app.getOperator().getName().toString().contains("!")) return "";
+        if (token.getImage().startsWith("N_Gen")) {
+            TreeNode[] parts = token.heirs();
+            if (parts == null || parts.length != 2 || parts[1] == null) return "";
+            token = parts[1];
+        }
+        return span(token.getLocation());
+    }
+
+    private static TreeNode selectedTheorem(OpApplNode app) {
+        if (!(app.subExpressionOf instanceof ThmOrAssumpDefNode step) || !step.isTheorem()
+                || !"LAMBDA".equals(app.getOperator().getName().toString())) return null;
+        TreeNode syntax = app.getTreeNode();
+        if (syntax == null || !"N_GeneralId".equals(syntax.getImage())) return null;
+        TreeNode[] parts = syntax.heirs();
+        if (parts == null || parts.length != 2 || !"N_IdPrefix".equals(parts[0].getImage())
+                || !"N_OpArgs".equals(parts[1].getImage())) return null;
+        TreeNode[] prefix = parts[0].heirs();
+        if (prefix == null || prefix.length == 0) return null;
+        StringJoiner name = new StringJoiner("!");
+        TreeNode member = null;
+        for (TreeNode element : prefix) {
+            if (!"N_IdPrefixElement".equals(element.getImage())) return null;
+            TreeNode[] label = element.heirs();
+            if (label == null || label.length != 2 || !"!".equals(label[1].getImage())) return null;
+            member = label[0];
+            name.add(member.getImage());
+        }
+        return step.getName().toString().equals(name.toString()) ? member : null;
     }
 
     private static String kind(SemanticNode node) {
@@ -61,12 +119,27 @@ public final class SanyGraph implements ASTConstants {
         SymbolNode symbol = node instanceof SymbolNode s ? s : null;
         write("entry", node.getUid(), kind(node), symbol == null ? "" : symbol.getName(),
               symbol == null ? 0 : symbol.getArity(), node.level, node.getKind(), span(node));
+        LevelNode origin = null;
+        if (node instanceof OpDefNode op) origin = op.getSource();
+        if (node instanceof ThmOrAssumpDefNode def) origin = def.getSource();
+        if (origin != null && origin != node) {
+            write("origin", node.getUid(), origin.getUid());
+            String name = symbol.getName().toString();
+            if (name.indexOf('!') != name.lastIndexOf('!')) {
+                LevelNode body = node instanceof OpDefNode op ? op.getBody() : ((ThmOrAssumpDefNode)node).getBody();
+                while (body instanceof SubstInNode || body instanceof APSubstInNode) {
+                    write("wrapper", node.getUid(), span(body));
+                    body = body instanceof SubstInNode copy ? copy.getBody() : ((APSubstInNode)body).getBody();
+                }
+            }
+        }
     }
 
     private void reference(LevelNode owner, LevelNode target, String relation, String role, SemanticNode site)
             throws IOException {
         declare(target);
-        write("ref", owner.getUid(), target.getUid(), relation, role, span(site));
+        String token = site instanceof OpApplNode app && role.equals("use") ? operatorSite(app) : "";
+        write("ref", owner.getUid(), target.getUid(), relation, role, span(site), token);
     }
 
     private void parameters(LevelNode owner, FormalParamNode[] params) throws IOException {
@@ -81,13 +154,21 @@ public final class SanyGraph implements ASTConstants {
         if (op.getSource() != op || !visited.add(op.getUid())) return;
         parameters(op, op.getParams());
         expression(op, op.getBody(), "reference");
+        write("body", op.getUid());
     }
 
     private void expression(LevelNode owner, SemanticNode node, String relation) throws IOException {
         if (node == null || !visited.add(node.getUid())) return;
         if (node instanceof OpApplNode app) {
             SymbolNode op = app.getOperator();
-            reference(owner, op, relation, "use", app);
+            TreeNode label = selectedTheorem(app);
+            if (label != null) {
+                declare(app.subExpressionOf);
+                write("ref", owner.getUid(), app.subExpressionOf.getUid(), relation, "use",
+                      span(app), span(label.getLocation()));
+            } else {
+                reference(owner, op, relation, "use", app);
+            }
             if (op.getName().toString().equals("$Qed")) write("qed", owner.getUid(), op.getUid());
             parameters(owner, app.getUnbdedQuantSymbols());
             if (app.getBdedQuantSymbolLists() != null) {
@@ -155,7 +236,7 @@ public final class SanyGraph implements ASTConstants {
         if (theorem.getProof() instanceof LeafProofNode leaf) {
             if (leaf.getOnlyFlag()) write("only", theorem.getUid());
             for (LevelNode fact : leaf.getFacts()) expression(theorem, fact, "proof_fact");
-            for (SymbolNode target : leaf.getDefs()) reference(theorem, target, "proof_def", "use", leaf);
+            definitions(theorem, leaf, leaf.getDefs(), "use");
         } else if (theorem.getProof() instanceof NonLeafProofNode proof) {
             for (LevelNode step : proof.getSteps()) {
                 if (step instanceof TheoremNode child) {
@@ -165,11 +246,38 @@ public final class SanyGraph implements ASTConstants {
                     instance(theorem, instance);
                 } else if (step instanceof UseOrHideNode use) {
                     for (LevelNode fact : use.facts) expression(theorem, fact, "proof_fact");
-                    for (SymbolNode target : use.defs) reference(theorem, target, "proof_def", "use", use);
+                    definitions(theorem, use, use.defs, "directive");
                 } else {
                     expression(theorem, step, "reference");
                 }
             }
+        }
+        write("body", theorem.getUid());
+    }
+
+    private void definitions(TheoremNode owner, SemanticNode clause, SymbolNode[] targets, String role)
+            throws IOException {
+        if (targets.length == 0) return;
+        TreeNode syntax = clause.getTreeNode();
+        TreeNode[] children = syntax == null ? null : syntax.heirs();
+        if (children != null && children.length == 2 && "N_ProofStep".equals(syntax.getImage())) {
+            children = children[1].heirs();
+        }
+        int start = -1;
+        if (children != null) {
+            for (int i = 0; i < children.length; i++) {
+                if ("DEF".equals(children[i].getImage())) start = i + 1;
+            }
+        }
+        boolean aligned = start >= 0 && children.length - start == targets.length * 2 - 1;
+        for (int i = 0; aligned && i < targets.length; i++) {
+            aligned = "N_GeneralId".equals(children[start + 2 * i].getImage())
+                    && (i == 0 || ",".equals(children[start + 2 * i - 1].getImage()));
+        }
+        for (int i = 0; i < targets.length; i++) {
+            declare(targets[i]);
+            String token = aligned ? span(children[start + 2 * i].getLocation()) : "";
+            write("ref", owner.getUid(), targets[i].getUid(), "proof_def", role, span(clause), token);
         }
     }
 
@@ -197,8 +305,10 @@ public final class SanyGraph implements ASTConstants {
             ThmOrAssumpDefNode def = assumption.getDef();
             if (def != null) reference(assumption, def, "assumption_use", "use", assumption);
             expression(assumption, assumption.getAssume(), "reference");
+            write("body", assumption.getUid());
         }
         for (TheoremNode theorem : module.getTheorems()) theorem(theorem);
+        write("body", module.getUid());
     }
 
     private void export(ModuleNode module, SymbolNode symbol) throws IOException {
@@ -217,7 +327,7 @@ public final class SanyGraph implements ASTConstants {
         }
         try (BufferedWriter output = Files.newBufferedWriter(Path.of(args[1]), StandardCharsets.UTF_8)) {
             SanyGraph graph = new SanyGraph(output);
-            graph.write("sany-graph-1", spec.getRootModule().getName());
+            graph.write("sany-graph-3", spec.getRootModule().getName());
             for (String warning : spec.getSemanticErrors().getWarnings()) {
                 graph.write("warning", Base64.getEncoder().encodeToString(warning.getBytes(StandardCharsets.UTF_8)));
             }

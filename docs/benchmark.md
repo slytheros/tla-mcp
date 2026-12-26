@@ -1,6 +1,6 @@
-# Navigation benchmark
+# SlytherOS benchmark
 
-Task 7 measures the existing index and query service against a fixed SlytherOS revision. The system workload runs locally with SANY. The paired agent pilot requires a separate execution budget.
+The [R4 report](../benchmarks/README.md) covers the six product suites, both incremental edits and the tooling and interaction controls. The paired agent pilot is deferred. The earlier Task 7 measurements below describe the navigation baseline.
 
 ## Reproduce the system workload
 
@@ -16,17 +16,18 @@ uv run --locked python -m benchmarks.runner \
   --java /usr/bin/java \
   --jar /path/to/tla2tools.jar \
   --tlaps /path/to/TLAPS.tla \
-  --workers 4 --run-timeout 2400 \
-  --output .tla-mcp-state/benchmark-1
-```
-
-For the full composition run, [build the direct SANY helper](configuration.md#direct-sany-graph-helper) and use the same command with these additional settings in place of the worker and timeout line.
-
-```sh
   --sany-helper /opt/tla/sany-graph.jar \
-  --suites composition --processes --workers 8 --java-heap-mib 1024 \
+  --processes --workers 8 --java-heap-mib 1024 \
   --module-timeout 120 --run-timeout 2400 --runs 3 \
+  --output .tla-mcp-state/benchmark-1
+uv run --locked python -m benchmarks.report .tla-mcp-state/benchmark-1 > system-results.json
 ```
+
+[Build the direct SANY helper](configuration.md#direct-sany-graph-helper) with Java 17 first. The default suite list covers all six product suites. The report command expects the complete schedule. To isolate composition, add `--suites composition` and read the runner's `summary.json`.
+
+Add `--coverage-audit` to collect coverage details after the first timed query session of each suite. The audit groups edges by kind, precision, target kind and source origin. It counts distinct source coordinates within each group and retains one example. These counts distinguish shared imports from repeated appearances in different contexts. The audit runs outside the cold build and warm query timers. The outer worker time and sampled process peak include the audit. Use the [coverage plan](plans/2026-12-26-semantic-coverage.md) for the baseline and controlled examples.
+
+Add `--query-coverage` with the version 3 helper to run the [query coverage checks](../benchmarks/tasks/query-coverage.json). This mode uses concise responses and explicit relationship filters for the direct dependencies in S02 and S04. It checks each timed answer against the frozen source facts and expected query status. Additional checks outside the timers cover an empty reference result, a reverse search with skipped instance bodies, five theorem selectors and three nested instance paths. The report includes response sizes in bytes of JSON serialized from the service response, excluding MCP framing. These timings reflect the selected query mode. The [query plan](plans/2026-12-26-full-context-coverage.md) describes the scope of each claim.
 
 The manifest and each run request record the helper JAR path and SHA-256. The manifest also includes the Java source hash. The worker verifies the helper digest before indexing. The log records each completed root and the transition to publication.
 
@@ -50,9 +51,21 @@ The [navigation workload](../benchmarks/tasks/navigation.json) fixes the cases a
 
 The [oracle](../benchmarks/slytheros/oracle.json) fixes expected answers from the pinned source. S01 checks the full theorem excerpt. S02 checks ten direct citations and two DEF expansions separately, including exact token spans. S03 checks both reverse citations. S04 checks three cross-suite references and forbids a local binding for the imported operator. Scores use sets so repeated answers cannot inflate precision or recall. An exact match on a checked binding can coexist with partial context coverage. An empty result after filtering a partial graph cannot establish absence. Graph queries with missing or ambiguous selectors also fail the check. The run fails on unavailable roots, frontend errors, stale inputs, invalid answers or truncated pages.
 
-S05 applies each edit in a separate disposable copy. It compares the analysed roots with the frozen inventory closure and the previous index's recorded consumers. It checks the edited declaration, the historical declaration and the stale flag, then restores the bytes. This tests snapshot freshness. Verification evidence freshness requires the Task 10 evidence store.
+S05 applies each edit in a separate disposable copy. Before timing the refresh, the runner submits a SANY verification job for the original module. It checks the analysed roots against the frozen inventory closure and the previous index's recorded consumers. It checks both declarations, the historical snapshot's stale flag and the same job's evidence changing from current to stale. The runner restores the original bytes in a finally block.
 
-## Paired pilot
+## Project controls
+
+Use a fresh disposable checkout with the exact revision above, the SlytherOS Python 3.15 interpreter and its locally built prebuilt-distribution image. The pinned project's [acceptance policy](../benchmarks/slytheros/verification-results.json) and runner determine the verdict. The project verifies the image and backend hashes before running. Use the local image selected by `--local` for this revision.
+
+```sh
+uv run --locked python -m benchmarks.verification \
+  --root /tmp/tla-mcp-corpus --python /absolute/path/to/slytheros-python --run \
+  > verification-results.json
+```
+
+The command runs `scripts/formal_checks.py controls --local` for tooling and interaction, then invokes the project's `verify-evidence` on both reports. Omit `--run` to recheck retained reports. The [verification workload](../benchmarks/tasks/verification.json) binds the nine selections to the inventories. Negative controls pass when the project observes the specified failure. A scoped report cannot establish project acceptance. These two suites establish acceptance only for their own reports.
+
+## Deferred paired pilot
 
 ```sh
 uv run --locked python -m benchmarks.pilot
@@ -93,7 +106,7 @@ The three full runs used commit `87ec887` throughout. To reproduce those measure
 
 In a separate diagnostic during the second cold run, ten calls to capture the composition workspace's 1,203 inputs took a median of 431.63 ms. The corresponding graph lookups for `CompositionFaultRetireReceive` in a single-root database took 2.61 ms median. The service includes source freshness checks in the warm workload. These diagnostic medians were taken under concurrent load.
 
-## Measurements
+## Task 7 measurements
 
 The original XML measurements used the pinned JAR and TLAPS source, OpenJDK 25.0.5.1 and Python 3.15.3. The host has 20 logical CPUs and about 30.5 GiB of RAM. Suite groups ran concurrently on disjoint sets of four logical CPUs. These are host observations. The Java 17, four-core, 16 GiB reference configuration remains pending.
 

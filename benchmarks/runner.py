@@ -16,6 +16,7 @@ import tempfile
 import time
 from collections import Counter
 from dataclasses import asdict, dataclass, replace
+from importlib.metadata import version
 from pathlib import Path
 from statistics import median
 
@@ -23,11 +24,13 @@ from tla_mcp.adapters.sany import SanyAdapter
 from tla_mcp.domain import ExecutionLimits
 from tla_mcp.main import WorkspaceService
 
+from .coverage import audit
 from .score import BenchmarkRecord, Fact, OracleEntry, score
 from .slytheros.adapter import CORPUS, digest, manifest_digest, prepare_corpus, read_json, suite_config, validate_tools
 
 TASKS = Path(__file__).with_name("tasks")
 ORACLE = CORPUS.with_name("oracle.json")
+QUERY_ORACLE = TASKS / "query-coverage.json"
 REPO = Path(__file__).resolve().parents[1]
 SAMPLE_SECONDS = 0.05
 
@@ -45,6 +48,7 @@ class BenchmarkCase:
     line: int | None = None
     limit: int = 50
     depth: int = 2
+    query_coverage: bool = False
 
 
 def _facts(case: BenchmarkCase, items: list[dict]) -> tuple[Fact, ...]:
@@ -68,12 +72,18 @@ def run_case(case: BenchmarkCase, condition: str, run_id: str) -> BenchmarkRecor
         kwargs = {"context_id": case.context_id, "limit": case.limit}
         if case.operation in {"dependencies", "impact"}:
             kwargs["depth"] = case.depth
+        if case.query_coverage:
+            kwargs["concise"] = True
+            if case.operation == "dependencies" and case.depth == 1 and len(case.edge_kinds) == 1:
+                kwargs["edge_kind"] = case.edge_kinds[0]
         operations = {"definition": case.service.get_definition, "dependencies": case.service.get_dependencies,
                       "impact": case.service.analyse_impact, "references": case.service.get_references}
         response = operations[case.operation](case.selector, **kwargs)
         facts = _facts(case, response.items)
         status = "ok" if response.completeness in {"complete", "partial"} and response.stale is False else "incomplete"
-        if not facts and response.completeness != "complete":
+        if not facts and response.completeness != "complete" and not (
+            case.query_coverage and response.query_coverage and response.query_coverage.status == "complete"
+        ):
             status = "incomplete"
         if any(d["code"] == "ambiguous_selector" or
                (d["code"] == "symbol_not_found" and case.operation != "definition")
@@ -81,8 +91,10 @@ def run_case(case: BenchmarkCase, condition: str, run_id: str) -> BenchmarkRecor
             status = "incomplete"
         if response.page_truncated or response.next_cursor:
             status = "truncated"
-        return BenchmarkRecord(case.id, condition, run_id, status, facts,
-                               time.monotonic() - started, coverage=response.completeness)
+        elapsed = time.monotonic() - started
+        return BenchmarkRecord(case.id, condition, run_id, status, facts, elapsed, coverage=response.completeness,
+                               query_coverage=asdict(response.query_coverage) if response.query_coverage else None,
+                               response_bytes=len(json.dumps(asdict(response)).encode()) if case.query_coverage else None)
     except (TimeoutError, subprocess.TimeoutExpired) as exc:
         return BenchmarkRecord(case.id, condition, run_id, "timeout", (), time.monotonic() - started, detail=str(exc))
     except (ValueError, KeyError, OSError, sqlite3.Error) as exc:
@@ -109,6 +121,20 @@ def _diagnostics(status) -> dict:
             "errors": [d for d in status.diagnostics if d["severity"] == "error"]}
 
 
+def _baseline_evidence(service: WorkspaceService, target: str, snapshot_id: str) -> dict:
+    """Use a real SANY job on the disposable copy before starting the edit timer."""
+    job = service.submit_verification("sany", target, snapshot_id=snapshot_id).items[0]
+    job_id = job["job_id"]
+    deadline = time.monotonic() + service.config.execution_limits.timeout_seconds + 10
+    while not job["result"]:
+        if time.monotonic() >= deadline:
+            service.cancel_job(job_id)
+            raise TimeoutError(f"SANY evidence timed out for {target}")
+        time.sleep(0.05)
+        job = service.get_job_status(job_id).items[0]
+    return next(item for item in service.get_evidence(snapshot_id, target).items if item["job_id"] == job_id)
+
+
 def _incremental(service: WorkspaceService, edit: dict, original: bytes, updated: bytes, baseline) -> dict:
     path = edit["path"]
     source = service.config.root / path
@@ -120,6 +146,7 @@ def _incremental(service: WorkspaceService, edit: dict, original: bytes, updated
     contexts = {item["context_id"]: item["root_module"] for item in baseline.items}
     expected = edit["expected_consumers"]
     indexed = sorted(contexts[batch.context_id] for batch in batches if path in dict(batch.input_digests))
+    evidence = _baseline_evidence(service, path, prior.id)
     source.write_bytes(updated)
     try:
         analysed = []
@@ -139,15 +166,21 @@ def _incremental(service: WorkspaceService, edit: dict, original: bytes, updated
         context_id = next(identifier for identifier, module in contexts.items() if module == path)
         check = service.get_definition(edit["selector"], context_id=context_id)
         old = service.get_definition(edit["selector"], context_id=context_id, snapshot_id=prior.id)
+        historical_evidence = service.get_evidence(prior.id, path).items[0]
         return {"source": path, "before_sha256": dict(prior.source_digests)[path],
                 "after_sha256": dict(snapshot.source_digests)[path], "seconds": seconds,
                 "expected_consumers": expected, "indexed_consumers": indexed,
                 "reanalysed": sorted(analysed), "reused": sorted(reused),
                 "before_snapshot": baseline.snapshot_id, "after_snapshot": current.snapshot_id,
                 "historical_stale": historical.stale, "current_lookup": check.items,
+                "evidence": {"job_id": evidence["job_id"], "outcome": evidence["outcome"],
+                             "before": evidence["freshness"], "after": historical_evidence["freshness"]},
                 "coverage": _diagnostics(current),
                 "historical_lookup": old.items,
                 "passed": (sorted(analysed) == indexed == expected
+                           and evidence["outcome"] == "passed" and evidence["freshness"] == "current"
+                           and historical_evidence["job_id"] == evidence["job_id"]
+                           and historical_evidence["freshness"] == "stale"
                            and len(analysed) + len(reused) == len(contexts)
                            and snapshot.id != baseline.snapshot_id and historical.stale is True
                            and check.snapshot_id == snapshot.id and len(check.items) == 1
@@ -158,6 +191,8 @@ def _incremental(service: WorkspaceService, edit: dict, original: bytes, updated
                            and not any(d["severity"] == "error" for d in current.diagnostics))}
     finally:
         source.write_bytes(original)
+        if source.read_bytes() != original:
+            raise ValueError(f"Failed to restore {path}")
 
 
 def _worker(spec: dict) -> dict:
@@ -247,7 +282,8 @@ def _worker(spec: dict) -> dict:
             if definition["suite"] != suite.name:
                 continue
             fields = {key: value for key, value in definition.items() if key not in {"suite", "root_module"}}
-            cases.append(BenchmarkCase(service=service, context_id=contexts[definition["root_module"]], **fields))
+            cases.append(BenchmarkCase(service=service, context_id=contexts[definition["root_module"]],
+                                       query_coverage=spec.get("query_coverage", False), **fields))
         if not cases:
             raise ValueError(f"No navigation cases for {suite.name}")
         for case in cases:
@@ -262,9 +298,72 @@ def _worker(spec: dict) -> dict:
         result.update(records=[asdict(record) for record in records],
                       scores=scores,
                       query_p95_seconds=samples[math.ceil(0.95 * len(samples)) - 1])
+        if spec.get("query_coverage"):
+            result["query_checks"] = _check_queries(records, service, contexts, suite.name)
     prepare_corpus(root, spec["revision"])
     validate_tools(manifest, jar, staged_tlaps)
+    if spec.get("coverage_audit"):
+        result["coverage_audit"] = audit(service.store, status.snapshot_id)
     return _json_paths(result)
+
+
+def _check_queries(records: list[BenchmarkRecord], service: WorkspaceService, contexts: dict, suite: str) -> dict:
+    """Score coverage claims separately from the frozen source facts, outside query timers."""
+    oracle = read_json(QUERY_ORACLE)
+    cases = {}
+    failures = []
+    false_complete = unnecessary_warnings = 0
+    for record in records:
+        case = record.case_id
+        expected = oracle["exceptions"].get(case, oracle["default_status"])
+        summary = record.query_coverage or {}
+        observed = summary.get("status")
+        required = oracle.get("required_reasons", {}).get(case, [])
+        if (observed != expected or (observed == "partial" and not summary.get("reasons"))
+                or not set(required).issubset(summary.get("reasons", []))):
+            failures.append(record.run_id)
+            false_complete += observed == "complete"
+            unnecessary_warnings += expected == "complete" and observed == "partial"
+        cases[case] = {"expected": expected, "observed": observed, "reasons": summary.get("reasons", [])}
+    probes = {}
+    for check in oracle["reverse"]:
+        if check["suite"] != suite:
+            continue
+        result = service.get_references(check["selector"], context_id=contexts[check["root"]], concise=True)
+        summary = result.query_coverage
+        passed = (summary is not None and summary.status == check["status"]
+                  and ("reason" not in check or check["reason"] in summary.reasons)
+                  and ("empty" not in check or (not result.items) == check["empty"]))
+        probes[check["selector"]] = {"passed": passed, "coverage": asdict(summary) if summary else None,
+                                     "matches": len(result.items)}
+    if suite in {"composition", "communication"}:
+        with service.store.open_query(service.workspace_status().snapshot_id) as reader:
+            for module, line, target in oracle["selectors"] if suite == "communication" else ():
+                path = f"models/communication/{module}.tla"
+                context = contexts[path]
+                matches = [edge for symbol in reader.lookup(target, context) if symbol.qualified_name == target
+                           for edge in reader.adjacent(context, symbol.id, "reverse")
+                           if edge.span and edge.span.path == path and edge.span.start_line == line
+                           and edge.kind == "references" and edge.span_kind == "token" and edge.application_span]
+                source = (service.config.root / path).read_text().splitlines()[line - 1]
+                tokens = [source[e.span.start_column - 1:e.span.end_column - 1] for e in matches]
+                probes[target] = {"passed": tokens == [target.split("!")[-1]], "tokens": tokens}
+            for module, outer in oracle["paths"] if suite == "composition" else ():
+                context = contexts[f"models/composition/{module}.tla"]
+                name = f"{module}!{outer}!EO!Winner"
+                matches = reader.lookup(name, context)
+                sites = []
+                if len(matches) == 1 and matches[0].origin_id:
+                    symbol = matches[0]
+                    symbols = reader.symbols(context, {*symbol.instance_path, symbol.origin_id})
+                    sites = [symbols[site].name for site in symbol.instance_path]
+                    sites.append(symbols[symbol.origin_id].qualified_name)
+                probes[name] = {"passed": sites == [outer, "EO", "CommunicationOrder!Winner"], "path": sites}
+    sizes = [r.response_bytes for r in records if r.response_bytes is not None]
+    return {"passed": not failures and all(p["passed"] for p in probes.values()), "cases": cases,
+            "probes": probes, "failures": failures, "false_complete": false_complete,
+            "unnecessary_warnings": unnecessary_warnings, "median_response_bytes": median(sizes) if sizes else None,
+            "max_response_bytes": max(sizes, default=None)}
 
 
 def _oracle_entry(data: dict) -> OracleEntry:
@@ -343,7 +442,8 @@ def _validate_workload(suites: list[str]) -> None:
 
 def _passed(result: dict) -> bool:
     coverage = result["coverage"]
-    return (coverage["stale"] is False and not coverage["errors"] and not coverage["missing_roots"]
+    return (result.get("query_checks", {}).get("passed", True)
+            and coverage["stale"] is False and not coverage["errors"] and not coverage["missing_roots"]
             and all(context["coverage"] != "unavailable" for context in coverage["contexts"].values())
             and all(item["status"] == "ok" for item in result["records"])
             and all(sample["passed"] for samples in result["scores"].values() for sample in samples))
@@ -375,7 +475,7 @@ def _summarize_incremental(record: dict) -> dict:
         summary["peak_rss_bytes"] = record["phase_peak_rss_bytes"]["after_build"] or None
     if record["result"]:
         edit = record["result"]["incremental"]
-        summary.update(seconds=edit["seconds"], passed=edit["passed"],
+        summary.update(seconds=edit["seconds"], passed=edit["passed"], evidence=edit["evidence"],
                        reanalysed=len(edit["reanalysed"]), reused=len(edit["reused"]))
     return summary
 
@@ -390,6 +490,10 @@ def _main() -> int:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--suites", nargs="+", default=read_json(CORPUS)["suites"][:6])
     parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument("--coverage-audit", action="store_true",
+                        help="Count locations and bindings after the first timed session of each suite")
+    parser.add_argument("--query-coverage", action="store_true",
+                        help="Check the concise navigation responses against the query coverage oracle")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--incremental-only", action="store_true", help="Run just the two disposable interaction edits")
     modes.add_argument("--composition-probe", action="store_true", help="Measure the single S04 root separately")
@@ -418,23 +522,33 @@ def _main() -> int:
     if args.composition_probe:
         args.suites = ["composition"]
     _validate_workload(args.suites)
+    if args.query_coverage and not args.sany_helper:
+        parser.error("Query coverage checks require a version 3 SANY helper")
     output.mkdir()
     replay = {"schema_version": 1, "corpus": asdict(manifest), "corpus_sha256": manifest_digest(manifest.inputs),
               "root": str(root), "java": str(java), "java_sha256": digest(java),
               "java_version": subprocess.run([java, "-version"], capture_output=True, text=True, timeout=15,
                                              check=True).stderr.strip(), "python": sys.version,
               "platform": platform.platform(), "processor": platform.processor(),
+              "cpu_model": next((line.partition(":")[2].strip() for line in Path("/proc/cpuinfo").read_text()
+                                 .splitlines() if line.startswith("model name")), None),
+              "packages": {name: version(name) for name in ("tla-mcp", "mcp", "tqdm")},
               "affinity": sorted(os.sched_getaffinity(0)), "memory": Path("/proc/meminfo").read_text().splitlines()[0],
               "workloads": {p.name: digest(p) for p in (TASKS / "navigation.json", ORACLE)},
               "run_timeout": args.run_timeout, "runs": args.runs, "suites": args.suites,
               "incremental_only": args.incremental_only, "composition_probe": args.composition_probe,
+              "coverage_audit": args.coverage_audit,
+              "query_coverage": args.query_coverage,
               "instrument": {"clock": "time.monotonic", "rss": "Linux process group /proc stat",
                              "sample_seconds": SAMPLE_SECONDS, "p95": "nearest rank"},
               "benchmark_code": {p.relative_to(REPO).as_posix(): digest(p) for p in
                                  (*REPO.joinpath("src/tla_mcp").rglob("*.py"),
                                   *REPO.joinpath("benchmarks").rglob("*.py"), REPO / "uv.lock")}}
+    if args.query_coverage:
+        replay["workloads"][QUERY_ORACLE.name] = digest(QUERY_ORACLE)
     helper_settings = {}
     if args.sany_helper:
+        replay["corpus"]["capabilities"] = ("SANY graph navigation", *manifest.capabilities[1:])
         helper = args.sany_helper.resolve(strict=True)
         helper_settings = {"sany_helper": str(helper), "sany_helper_sha256": digest(helper)}
         replay.update(helper_settings)
@@ -456,7 +570,8 @@ def _main() -> int:
         for index in range(1, args.runs + 1):
             run_id = f"{suite}-probe-{index}" if args.composition_probe else f"{suite}-{index}"
             spec = {**run_settings, "suite": suite, "run_id": run_id, "state": str(output / f"{run_id}.state"),
-                    "warm_queries": 100, "probe": args.composition_probe}
+                    "warm_queries": 100, "probe": args.composition_probe,
+                    "coverage_audit": args.coverage_audit and index == 1, "query_coverage": args.query_coverage}
             record = _measure(spec, output, args.run_timeout)
             print(f"{run_id}: {record['status']} in {record['process_seconds']:.2f}s", flush=True)
             result = record["result"]
