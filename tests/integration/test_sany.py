@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -29,7 +30,8 @@ def tools():
 
 
 @pytest.fixture
-def config(tmp_path, tools):
+def config(tmp_path, tools, sany_helper):
+    tools = replace(tools, sany_helper=sany_helper)
     root = tmp_path / "project"
     shutil.copytree(FIXTURES, root)
     return WorkspaceConfig(root, toolchain=tools, execution_limits=ExecutionLimits(enabled=True))
@@ -155,6 +157,8 @@ def test_invalid_sources_are_partial(config, name, message):
      "<entry><UID>2</UID><UnknownKind/></entry></context></modules>"),
 ])
 def test_unrecognized_frontend_output(config, monkeypatch, xml):
+    config = replace(config, toolchain=replace(config.toolchain, sany_helper=None))
+
     def invalid(*args, **kwargs):
         if "stdout_path" in kwargs:
             kwargs["stdout_path"].write_text(xml)
@@ -167,7 +171,6 @@ def test_unrecognized_frontend_output(config, monkeypatch, xml):
 
 
 def test_contexts_isolate_same_named_modules_and_libraries(config):
-    from dataclasses import replace
     root = config.root
     for name, value in [("one", "1"), ("two", "2")]:
         directory = root / name
@@ -185,7 +188,6 @@ def test_contexts_isolate_same_named_modules_and_libraries(config):
 
 
 def test_snapshot_mismatch_and_disabled_frontend(config, monkeypatch):
-    from dataclasses import replace
     contexts = discover(config)
     snapshot = capture(config, contexts)
     context = next(c for c in contexts if c.root_module == "SemanticTest.tla")
@@ -240,7 +242,6 @@ def test_prepared_analysis_rejects_changed_captured_candidates(config, monkeypat
 
 
 def test_external_libraries_follow_declared_order(config, tmp_path):
-    from dataclasses import replace
     for name, value in (("first", "1"), ("second", "2")):
         path = tmp_path / name
         path.mkdir()

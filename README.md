@@ -11,7 +11,7 @@ The local CLI and MCP server support symbol lookup, explicit theorem citation tr
 The server follows a clean architecture pattern:
 - **Domain layer**: Immutable types, semantic identity, and provenance tracking
 - **Application layer**: Workspace, indexing, query, and verification policies
-- **Adapter layer**: SANY XML parsing, SQLite storage, TLC/TLAPS integration
+- **Adapter layer**: SANY graph extraction, SQLite storage, TLC/TLAPS integration
 - **Interface layer**: CLI commands and MCP tool endpoints
 
 ## Technology Stack
@@ -45,7 +45,7 @@ Run the regression suite with `uv run --locked pytest` and lint with `uv run --l
 
 **R1 (Semantic Navigation)** provides workspace indexing, symbol search, definition lookup, direct references, bounded dependency and impact traversal, and explicit snapshot freshness and coverage via CLI or local stdio MCP. R0's [trial report](docs/r0-trial-final-report.md) documents frontend limitations, including unsupported proof visibility and nested instance cases. **R2 in progress** adds source-level proof context and candidate lemma discovery. Actual obligation context, TLC/TLAPS verification jobs and evidence belong to R3.
 
-The pinned SlytherOS interaction smoke suite checks navigation through CLI and MCP. The [navigation benchmark](docs/benchmark.md) measures six product suites, checks the source oracle and records replay inputs. The paired agent pilot requires an approved execution budget.
+The [SANY graph helper](docs/configuration.md#direct-sany-graph-helper) reads declarations, references, proof steps and substitutions through the Java API. The pinned SlytherOS interaction smoke suite checks navigation through CLI and MCP. The [navigation benchmark](docs/benchmark.md) measures six product suites, checks the source oracle and records replay inputs. The paired agent pilot requires an approved execution budget.
 
 For detailed implementation plans and architecture decisions, see:
 - `docs/design.md` - System architecture and design principles

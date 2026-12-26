@@ -189,7 +189,7 @@ def test_real_corpus_inputs_and_oracle():
                 assert text[int(column) - 1:int(end_column) - 1] == target.split("!")[-1]
 
 
-def test_replay_index_and_query_from_record(checkout, tmp_path, monkeypatch):
+def test_replay_index_and_query_from_record(checkout, tmp_path, monkeypatch, sany_helper):
     java = shutil.which(os.environ.get("TLA_MCP_JAVA", "java"))
     if not java or not os.environ.get("TLA_MCP_JAR"):
         pytest.skip("Set TLA_MCP_JAR and provide Java for a live replay")
@@ -204,6 +204,10 @@ def test_replay_index_and_query_from_record(checkout, tmp_path, monkeypatch):
     spec = {"revision": revision, "root": str(root), "java": java, "jar": str(jar), "tlaps": str(library),
             "suite": "product", "run_id": "cold", "state": str(tmp_path / "cold"), "workers": 1,
             "java_heap_mib": 512, "module_timeout": 30, "warm_queries": 2}
+    if sany_helper:
+        spec.update(sany_helper=str(sany_helper), sany_helper_sha256=adapter.digest(sany_helper))
+        with pytest.raises(ValueError, match="helper digest mismatch"):
+            runner._worker({**spec, "sany_helper_sha256": "wrong", "state": str(tmp_path / "bad")})
     result = runner._worker(spec)
     assert runner._passed(result)
     assert result["database_bytes"] > 0 and result["query_p95_seconds"] > 0

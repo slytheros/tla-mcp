@@ -87,6 +87,7 @@ class DiagnosticCode(StrEnum):
     PROOF_DEF_WITHOUT_NODE = "proof_def_without_node"
     EXTENDS_HEURISTIC = "extends_heuristic"
     BODY_REFERENCES_DROPPED = "body_references_dropped"
+    SANY_WARNING = "sany_warning"
     FRONTEND_UNAVAILABLE = "frontend_unavailable"
     SOURCE_MAPPING_UNAVAILABLE = "source_mapping_unavailable"
     COVERAGE_LIMITATION = "coverage_limitation"
@@ -493,6 +494,7 @@ class ToolchainConfig:
     java: Path | None = None
     tla2tools_jar: Path | None = None
     tlapm: Path | None = None
+    sany_helper: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)

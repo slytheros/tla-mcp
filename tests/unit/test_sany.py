@@ -191,3 +191,26 @@ def test_cjf_constant_memory_budget() -> None:
     assert s["body_references_streamed"] == s["body_references"]
     assert s["body_references_dropped"] == 0
     assert peak_mib < 4096
+
+@pytest.mark.parametrize("records", [
+    "sany-graph-1\tM\nentry\t1\tModuleNode\tM\t0\t0\t1\tM:1:1:2:4\n",
+    "sany-graph-1\tM\nend\t2\n",
+    "sany-graph-1\tM\nend\t1\nextra\n",
+    "sany-graph-1\tM\nunknown\nend\t2\n",
+    "sany-graph-1\tM\nentry\t1\tModuleNode\tM\t0\t0\t1\tM:2:1:1:4\nend\t2\n",
+])
+def test_reject_incomplete_or_invalid_helper_graph(tmp_path, records):
+    graph = tmp_path / "graph.tsv"
+    graph.write_text(records)
+    with pytest.raises(ValueError):
+        sany.read_graph(graph)
+
+
+def test_graph_reader_retains_sany_warnings(tmp_path):
+    graph = tmp_path / "graph.tsv"
+    graph.write_text("sany-graph-1\tM\nentry\t1\tModuleNode\tM\t0\t0\t1\tM:1:1:2:4\n"
+                     "warning\tV2FybmluZw==\nend\t3\n")
+    result = sany.read_graph(graph)
+    assert result.modules[0].is_root
+    assert result.diagnostics[0].code == "sany_warning"
+    assert result.diagnostics[0].message == "Warning"

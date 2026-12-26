@@ -36,6 +36,7 @@ config = load_config(
     toolchain=ToolchainConfig(
         java=Path("/usr/bin/java"),
         tla2tools_jar=Path("/opt/tla/tla2tools.jar"),
+        sany_helper=Path("/opt/tla/sany-graph.jar"),
     ),
 )
 contexts = discover(config)
@@ -77,15 +78,29 @@ adapter = SanyAdapter(config)
 batch = adapter.analyse(contexts[0], snapshot)
 ```
 
-For standalone analysis, the adapter checks the snapshot and context. During an index refresh it uses the capture validated by the index, which is rechecked before publication. The adapter stages captured module candidates in search order in a private directory beneath the approved state directory, and invokes SANY and its XML exporter with the configured Java executable and JAR. It verifies staged source hashes, uses the configured JVM heap and process timeout budgets, and removes the private files when analysis ends. A JVM heap cap limits each Java heap. Process-wide memory enforcement belongs to the verification runner. No authored source files are changed.
+For standalone analysis, the adapter checks the snapshot and context. During an index refresh it uses the capture validated by the index, which is rechecked before publication. The adapter stages captured module candidates in search order in a private directory beneath the approved state directory, and runs the configured Java frontend. It verifies staged source hashes, uses the configured JVM heap and process timeout budgets, and removes the private files when analysis ends. A JVM heap cap limits each Java heap. Process-wide memory enforcement belongs to the verification runner. No authored source files are changed.
 
 `AnalysisBatch` contains symbols, typed edges, module instances, proof outlines, diagnostics, input digests and completeness. Symbol and instance IDs incorporate the snapshot and resolution context. Qualified names can repeat, especially for lexical declarations, so use IDs when following edges. Source paths are workspace-relative, use the configured `library://<index>/` namespace for external libraries, or use `jar://<name>.tla` for bundled modules. The JAR fingerprint covers bundled inputs.
 
 The adapter preserves SANY's explicit bindings, including bound parameters, local definitions, instantiated operators and substituted values. It verifies module headers, EXTENDS targets and supported identifier and DEF token locations against the staged source. References whose precise token location cannot be established retain an application span or an unavailable location. The edge's `span_kind` records the precision. Source positions use one-based lines and columns with exclusive ends and SANY's eight-column tab stops.
 
-An instance substitution retains its bound formal and value references, expression text and default-substitution indicator when available. Generated default references are labeled with the instance location. Instance expansion symbols retain the INSTANCE declaration span supplied by SANY. XML cannot establish their original declaration locations or all nested and LET instance contexts reliably. Those limitations are reported in diagnostics.
+An instance substitution retains its bound formal and value references, expression text and default-substitution indicator when available. Generated default references are labeled with the instance location. Instance expansion symbols retain the INSTANCE declaration span supplied by SANY. The index does not resolve every original declaration location or nested and LET instance context. Those limitations are reported in diagnostics.
 
 Completeness describes the supported source graph for the selected context. Complete batches have no detected gaps in that graph. Partial batches retain available bindings and report source errors, missing locations, capped body references or unsupported scope. Unavailable batches report tool, snapshot or export failures. External visibility enumeration, implicit proof hypotheses and generated proof obligations require additional analysis beyond Task 2.
+
+## Direct SANY graph helper
+
+With `sany_helper` or the CLI option `--sany-helper /absolute/path/to/sany-graph.jar`, the adapter invokes SANY once and reads a versioned stream of graph records from the private staging directory. Without that option the adapter uses the XML exporter. The helper is an approved executable input. Its path and digest participate in snapshot identity. A failed helper run reports diagnostics under the configured timeout and heap limits.
+
+Build the helper from the repository root using a JDK 17 or newer and the pinned tla2tools 1.7.4 JAR. This version exposes INSTANCE substitutions through a package-private field, so the helper uses the `tla2sany.semantic` package. Use a new classes directory for each build.
+
+```sh
+classes=$(mktemp -d)
+javac --release 17 -cp /opt/tla/tla2tools.jar -d "$classes" tools/SanyGraph.java
+jar --create --file /opt/tla/sany-graph.jar --date=2026-01-01T00:00:00Z -C "$classes" .
+```
+
+The helper visits authored bodies by SANY node identity. It records instantiated declarations and substitutions separately and skips repeated traversal of generated copies of a definition's body. Consequently, the dependency list of an instantiated operator can omit references from its expanded body. The graph retains the binding at the call site and the references in the original definition. Both readers use the same source mapping, proof outline construction and reference cap. Set `TLA_MCP_SANY_HELPER` to the built JAR when running integration tests to exercise both paths.
 
 ## Persistent semantic index
 
@@ -118,8 +133,16 @@ workspace configuration.
 
 Uncached contexts are analysed concurrently up to the approved `max_workers`
 limit. Each worker has its own staging directory and SANY timeout and heap
-budget. The index publishes all validated batches atomically after every
-context has finished.
+budget. Workers stage completed batches in a private SQLite database. The index
+publishes all validated batches atomically after every context has finished.
+The benchmark can use spawned analysis processes with `--processes`. For
+programmatic use, pass `processes=True` to `SemanticIndex` with the SANY
+adapter and SQLite store. Spawned workers require an importable entry point.
+
+The context payload stores metadata and proof outlines. The store reads graph
+records from their individual rows, with support for older full-batch payloads.
+An unchanged refresh checks the cached input closures without loading the graph.
+A changed refresh loads each reused context separately to regenerate its IDs.
 
 The store publishes context graphs, source manifests, diagnostics and coverage
 together in a transaction. It recaptures the inputs immediately before advancing

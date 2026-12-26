@@ -16,13 +16,13 @@ from tla_mcp.workspace import discover
 
 
 @pytest.fixture
-def tools():
+def tools(sany_helper):
     tc, errors = discover_toolchain()
     if tc is None:
         if os.environ.get('TLA_MCP_REQUIRE_TOOLCHAIN') == '1':
             pytest.fail('; '.join(errors))
         pytest.skip('; '.join(errors))
-    return ToolchainConfig(Path(shutil.which(tc.java) or tc.java).resolve(), tc.jar)
+    return ToolchainConfig(Path(shutil.which(tc.java) or tc.java).resolve(), tc.jar, sany_helper=sany_helper)
 
 
 def index(root, tools, libraries=()):

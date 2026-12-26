@@ -11,7 +11,7 @@ from tla_mcp.toolchain import discover_toolchain
 
 
 @pytest.fixture
-def service(tmp_path):
+def service(sany_helper, tmp_path):
     tc, errors = discover_toolchain()
     if tc is None:
         if os.environ.get('TLA_MCP_REQUIRE_TOOLCHAIN') == '1':
@@ -38,7 +38,7 @@ PROOF
   <1>3. QED BY <1>2
 ====
 """)
-    tools = ToolchainConfig(Path(shutil.which(tc.java) or tc.java).resolve(), tc.jar)
+    tools = ToolchainConfig(Path(shutil.which(tc.java) or tc.java).resolve(), tc.jar, sany_helper=sany_helper)
     service = WorkspaceService(WorkspaceConfig(tmp_path, toolchain=tools,
                                                execution_limits=ExecutionLimits(enabled=True)))
     assert service.refresh_index().completeness != 'unavailable'

@@ -21,6 +21,7 @@ def parser() -> argparse.ArgumentParser:
     parser.add_argument('--workspace', type=Path, required=True, help='Approved workspace directory')
     parser.add_argument('--java', type=Path, help='Approved absolute Java executable')
     parser.add_argument('--tla2tools-jar', type=Path, help='Approved absolute tla2tools JAR')
+    parser.add_argument('--sany-helper', type=Path, help='Approved absolute SANY graph helper JAR')
     parser.add_argument('--state-dir', type=Path, default=Path('.tla-mcp-state'), help='Approved index directory')
     parser.add_argument('--enable-execution', action='store_true', help='Approve local SANY execution')
     parser.add_argument('--timeout-seconds', type=int, default=120)
@@ -55,7 +56,8 @@ def _index_progress(bar: tqdm, message: str, completed: int, total: int) -> None
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     try:
-        load = partial(load_config, args.workspace, toolchain=ToolchainConfig(args.java, args.tla2tools_jar),
+        load = partial(load_config, args.workspace, toolchain=ToolchainConfig(args.java, args.tla2tools_jar,
+                                                                              sany_helper=args.sany_helper),
                              state_dir=args.state_dir, execution_limits=ExecutionLimits(
                                  enabled=args.enable_execution, timeout_seconds=args.timeout_seconds,
                                  max_workers=args.max_workers,

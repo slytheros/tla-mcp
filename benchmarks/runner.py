@@ -188,6 +188,11 @@ def _worker(spec: dict) -> dict:
     config = suite_config(workspace, suite, state / "index", Path(spec["java"]), jar, library,
                           ExecutionLimits(True, spec["module_timeout"], 1 if edit else spec["workers"],
                                           spec.get("retry_heap_mib") or spec["java_heap_mib"]))
+    if spec.get("sany_helper"):
+        helper = Path(spec["sany_helper"])
+        if digest(helper) != spec["sany_helper_sha256"]:
+            raise ValueError("SANY graph helper digest mismatch")
+        config = replace(config, toolchain=replace(config.toolchain, sany_helper=helper))
     if spec.get("probe"):
         # A separate S04 measurement keeps the import closure but indexes only its oracle root.
         if edit or suite.name != "composition":
@@ -379,6 +384,7 @@ def _main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--java", type=Path, required=True)
+    parser.add_argument("--sany-helper", type=Path, help="Use the direct SANY graph helper JAR")
     parser.add_argument("--jar", type=Path, required=True)
     parser.add_argument("--tlaps", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
@@ -427,10 +433,17 @@ def _main() -> int:
               "benchmark_code": {p.relative_to(REPO).as_posix(): digest(p) for p in
                                  (*REPO.joinpath("src/tla_mcp").rglob("*.py"),
                                   *REPO.joinpath("benchmarks").rglob("*.py"), REPO / "uv.lock")}}
+    helper_settings = {}
+    if args.sany_helper:
+        helper = args.sany_helper.resolve(strict=True)
+        helper_settings = {"sany_helper": str(helper), "sany_helper_sha256": digest(helper)}
+        replay.update(helper_settings)
+        replay["benchmark_code"]["tools/SanyGraph.java"] = digest(REPO / "tools/SanyGraph.java")
     _write(output / "manifest.json", replay)
     summaries = {}
     failed = False
     run_settings = {
+        **helper_settings,
         "revision": revision, "root": str(root), "java": str(java), "jar": str(jar), "tlaps": str(tlaps),
         "workers": args.workers, "java_heap_mib": args.java_heap_mib, "module_timeout": args.module_timeout,
         "run_timeout": args.run_timeout, "processes": args.processes, "retry_heap_mib": args.retry_heap_mib,
