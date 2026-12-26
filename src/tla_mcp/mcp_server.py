@@ -101,6 +101,11 @@ def create_server(service: WorkspaceService) -> MCPServer:
         return _invoke(service.get_counterexample, job_id, limit, cursor)
 
     @server.tool()
+    def get_evidence(snapshot_id: str, target: str, limit: Limit = 50, cursor: str | None = None) -> Response:
+        """Read verification history, artifact identities and freshness for a workspace-relative module."""
+        return _invoke(service.get_evidence, snapshot_id, target, limit, cursor)
+
+    @server.tool()
     def get_obligations(job_id: str, limit: Limit = 50, cursor: str | None = None) -> Response:
         """Read a page of TLAPM obligations, including ordered backend attempts and their hypotheses."""
         return _invoke(service.get_obligations, job_id, limit, cursor)

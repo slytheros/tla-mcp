@@ -15,6 +15,7 @@ from tla_mcp.domain import (
     Diagnostic,
     QueryPage,
     Severity,
+    Snapshot,
     Symbol,
     TraversalItem,
     WorkspaceConfig,
@@ -65,6 +66,7 @@ class _CurrentInputs:
     snapshot_id: str | None
     modules: tuple[tuple[str, str], ...] = ()
     diagnostic: Diagnostic | None = None
+    snapshot: Snapshot | None = None
 
 
 class WorkspaceService:
@@ -104,6 +106,11 @@ class WorkspaceService:
     def get_obligations(self, job_id: str, limit: int = 50, cursor: str | None = None) -> Response:
         return self._response(self._current(), self.jobs.obligations(job_id, limit, cursor))
 
+    def get_evidence(self, snapshot_id: str, target: str, limit: int = 50, cursor: str | None = None) -> Response:
+        current = self._current()
+        page = self.jobs.evidence_page(snapshot_id, target, limit, cursor, current.snapshot)
+        return self._response(current, page)
+
     def get_counterexample(self, job_id: str, limit: int = 50, cursor: str | None = None) -> Response:
         response = self.get_job_status(job_id)
         prefix = f"{job_id}.{response.snapshot_id}.{limit}"
@@ -127,7 +134,7 @@ class WorkspaceService:
         try:
             self._check_config()
             contexts, snapshot = capture_workspace(self.config)
-            return _CurrentInputs(snapshot.id, tuple((c.id, c.root_module) for c in contexts))
+            return _CurrentInputs(snapshot.id, tuple((c.id, c.root_module) for c in contexts), snapshot=snapshot)
         except (ValueError, OSError) as exc:
             return _CurrentInputs(None, diagnostic=Diagnostic('freshness_unavailable', Severity.WARNING, str(exc)))
 

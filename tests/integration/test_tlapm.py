@@ -82,6 +82,33 @@ def test_module_and_zero_exit_failure(service):
     assert service.get_obligations(failed).items[0]["attempts"][0]["reason"] == "false"
 
 
+def test_cached_proof_and_manifest_freshness(service):
+    executable = service.config.toolchain.tlapm
+    executable.write_text(executable.read_text().replace(
+        'report = (fixture / "proof-positive.stderr").read_bytes()',
+        'report = (fixture / "proof-positive.stderr").read_bytes().replace(b"@!!already:false", b"@!!already:true", 1)',
+    ))
+    root = service.config.root
+    (root / "ProofPositive.tla").write_text(SOURCE.split("THEOREM Other")[0] + "====\n")
+    manifest = root / ".tla-mcp-project.json"
+    data = {
+        "schema_version": 1, "policy": "unknown", "requirements": ["R1"],
+        "cases": [{"id": "check", "tool": "tlapm", "target": "ProofPositive.tla"}],
+        "links": [{"case": "check", "requirement": "R1"}],
+    }
+    manifest.write_text(json.dumps(data))
+    job = service.submit_verification("tlapm", "ProofPositive.tla").items[0]["job_id"]
+    result = finish(service, job)
+    assert result.outcome == "passed"
+    item = service.get_evidence(result.snapshot_id, "ProofPositive.tla").items[0]
+    assert item["cache"] == "cached" and item["freshness"] == "current"
+    assert item["links"][0]["requirement"] == "R1" and not item["project_approved"]
+    assert item["summary"]["obligation_count"] == 3
+    data["policy"] = "new"
+    manifest.write_text(json.dumps(data))
+    assert service.get_evidence(result.snapshot_id, "ProofPositive.tla").items[0]["freshness"] == "stale"
+
+
 def test_named_proof_and_actual_context(service):
     if not service.config.toolchain.java:
         pytest.skip("SANY required for named proofs")

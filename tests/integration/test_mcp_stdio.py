@@ -46,7 +46,7 @@ def test_stdio_cli_parity(launch):
             assert set(tools) == {'workspace_status', 'refresh_index', 'search_symbols', 'get_definition',
                                   'get_references', 'get_dependencies', 'analyse_impact',
                                   'get_proof_context', 'find_lemmas', 'submit_verification', 'get_job_status',
-                                  'cancel_job', 'get_counterexample', 'get_obligations'}
+                                  'cancel_job', 'get_counterexample', 'get_obligations', 'get_evidence'}
             assert all('schema_version' in tool.output_schema['properties'] for tool in tools.values())
 
             async def call(name, arguments, command):
@@ -171,6 +171,11 @@ else:
             status = await wait_for(job_id)
             assert status['items'][0]['result']['outcome'] == 'passed'
             assert await call('get_obligations', job_id=job_id) == cli(launch, 'get-obligations', job_id)
+            snapshot = status['snapshot_id']
+            page = await call('get_evidence', snapshot_id=snapshot, target='Tiny.tla')
+            assert page == cli(launch, 'get-evidence', 'Tiny.tla', '--snapshot-id', snapshot)
+            assert page['items'][-1]['kind'] == 'deductive-proof'
+            assert page['items'][-1]['freshness'] == 'current'
             context = await call('get_proof_context', target='Tiny!Claim', job_id=job_id)
             assert context == cli(launch, 'proof-context', 'Tiny!Claim', '--job-id', job_id)
             assert any(item['role'] == 'obligation' for item in context['items'])

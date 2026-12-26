@@ -368,10 +368,16 @@ Files: evidence.py, adapters/project_manifest.py, benchmarks/slytheros/adapter.p
 
 Interfaces: record(result: VerificationResult) -> EvidenceRecord; get_evidence(snapshot_id: str, target: str, limit: int = 50, cursor: str | None = None) -> QueryPage; evaluate_freshness(record: EvidenceRecord, snapshot: Snapshot) -> Freshness. Freshness values: current, stale, unknown. Freshness incorporates source closure, selected config, toolchain identity, runner/policy identity and recorded inputs.
 
-- [ ] Tests: evidence becomes stale after changes to imported sources, configuration or toolchain; cached evidence is marked; missing provenance is unknown; requirement links carry project_declared origin; a finite TLC check remains distinct from deductive proof evidence; unrecognised acceptance policies cannot produce project-approved results.
-- [ ] Implement evidence metadata, content-addressed logs/artifacts and an optional generic project manifest schema for requirements, cases and links. Expose get_evidence through CLI/MCP.
-- [ ] Implement external SlytherOS adapter to read existing suite inventories, verification contract and retained reports. Use the existing approved SlytherOS runner for policy-governed checks and preserve its verdict. Never translate generic pass into SlytherOS acceptance independently.
-- [ ] Run uv run --locked pytest tests/unit/test_evidence.py tests/integration/test_project_integration.py -v and the complete R3 test suite. Gate: reference evidence retains the project verdict, artifact identity and completeness, with controlled stale cases detected.
+- [x] Tests: evidence becomes stale after changes to imported sources, configuration or toolchain; cached evidence is marked; missing provenance is unknown; requirement links carry project_declared origin; a finite TLC check remains distinct from deductive proof evidence; unrecognised acceptance policies cannot produce project-approved results.
+- [x] Implement evidence metadata, content-addressed logs/artifacts and an optional generic project manifest schema for requirements, cases and links. Expose get_evidence through CLI/MCP.
+- [x] Implement external SlytherOS adapter to read existing suite inventories, verification contract and retained reports. Use the existing approved SlytherOS runner for policy-governed checks and preserve its verdict. Never translate generic pass into SlytherOS acceptance independently.
+- [x] Run uv run --locked pytest tests/unit/test_evidence.py tests/integration/test_project_integration.py -v and the complete R3 test suite. Gate: reference evidence retains the project verdict, artifact identity and completeness, with controlled stale cases detected.
+
+Completed 26 December 2026. The [configuration guide](docs/configuration.md#verification-evidence) describes evidence queries, freshness, project links and artifact storage. The server compares the full captured inventory, including possible shadowing modules. Independent review led to regression tests for late job completion, cancellation during artifact retention and reads from verified copies.
+
+The pinned SlytherOS runner at `bcc5761c9ecbc2d6e77331b2d371c8dbe5b09465` checked the retained Task 9 report using Python 3.15. The adapter verified 73 artifact digests and the full seven-case selection. The report recorded a pass, including the expected negative controls. The runner rejected scoped evidence for acceptance, so project approval stayed false.
+
+The locked focused suite passed 7 tests. The complete R3 suite passed 318 tests with three skips for optional scratch XML exports. Ruff passed. The run used Python 3.12.16, Java 25.0.5.1, pinned tla2tools 1.7.4, the SANY helper and the pinned SlytherOS fixtures, with local socket access for MCP and TLC.
 
 ### Task 11. Full benchmark, portability and packaging (R4)
 

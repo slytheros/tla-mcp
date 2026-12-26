@@ -162,8 +162,8 @@ The semantic index includes forward and reverse edge indexes, symbol lookups
 and FTS5 over symbol names, statements and comments. Module comments are indexed
 with their module, and comments within declaration spans are indexed with their
 symbols. Proof outlines and module substitutions also round trip with the
-analysis batches. Verification job and evidence storage are introduced with the
-verification tasks.
+analysis batches. Verification jobs and their evidence use a separate private
+database under the workspace state directory.
 
 ## Semantic navigation
 
@@ -209,3 +209,94 @@ The optional pinned SlytherOS navigation test uses the interaction suite and
 trusted TLAPS library from the R0 trial. Set `TLA_MCP_INTERACTION` to the suite
 directory and `TLA_MCP_TLAPS` to the pinned `TLAPS.tla` file. Use
 `TLA_MCP_REQUIRE_INTERACTION=1` to require these inputs during the test run.
+
+## Verification evidence
+
+Use the snapshot ID returned by submission and the workspace-relative module path.
+Use the same workspace, state directory, toolchain and execution settings as the
+original job. An index refresh is optional.
+
+```sh
+tla-mcp --workspace /path/to/project --enable-execution --java /usr/bin/java \
+  --tla2tools-jar /opt/tla/tla2tools.jar get-evidence Counter.tla --snapshot-id "$snapshot"
+```
+
+MCP exposes `get_evidence(snapshot_id, target, limit=50, cursor=None)`. The page
+lists terminal jobs in submission order. Use the same arguments with `next_cursor`
+to continue. If another job finishes for this snapshot and target, restart at the
+first page. The limit ranges from 1 to 200.
+
+Each item includes the selection, outcome, completion metadata, diagnostics and
+artifact digests. SANY produces `semantic-check` evidence, TLC produces
+`finite-check` evidence and TLAPM produces `deductive-proof` evidence. For TLAPM,
+`complete` describes the report. Check `outcome` for the proof verdict and
+`summary` for missing or omitted steps. The `cache` field reports `cached` if
+any attempt used a cache, `fresh` if every attempt reported a fresh check and
+`unknown` otherwise. Individual attempts remain available through `get_obligations`.
+
+The `freshness` field compares recorded inputs with the current workspace.
+
+- `current` means the snapshot, source and library inventory, selected configuration,
+  toolchain, runner, project manifest and retained artifacts match.
+- `stale` means a recorded input changed. The inventory includes all resolution
+  candidates, so an unrelated module edit can also invalidate a result.
+- `unknown` means provenance is missing or the evidence cannot be checked. Jobs
+  created before evidence recording remain readable with this classification.
+
+The private `jobs-<workspace_id>/artifacts` directory stores logs, traces and
+obligation reports by SHA-256 digest. The API returns the digest map. Missing or
+changed copies produce a partial page with a diagnostic.
+
+### Project declarations
+
+An optional `.tla-mcp-project.json` at the workspace root declares requirements,
+cases and links. For example, a project can associate one requirement with both
+a finite model check and a proof.
+
+```json
+{
+  "schema_version": 1,
+  "policy": "project-review-v1",
+  "requirements": ["R1"],
+  "cases": [
+    {"id": "model", "tool": "tlc", "target": "Counter.tla", "configuration": "Pass.cfg"},
+    {"id": "proof", "tool": "tlapm", "target": "CounterProof.tla", "proof": "CounterProof!Safety"}
+  ],
+  "links": [
+    {"requirement": "R1", "case": "model"},
+    {"requirement": "R1", "case": "proof"}
+  ]
+}
+```
+
+Use unique IDs and workspace-relative paths. Match the tool, target, TLC
+configuration and optional TLAPM proof selector exactly. Omit `proof` for a
+whole-module check. The server records matching links at submission with
+`project_declared` provenance. The optional policy name is descriptive.
+Generic jobs always return `project_approved: false`. Invalid manifests produce
+partial evidence with a diagnostic. The manifest limit is 1 MiB, with up to
+200 matching links and 32 KiB of encoded link identifiers per selection.
+
+### SlytherOS reports
+
+The external benchmark adapter reads the pinned checkout's inventories,
+verification contract and declared links. Use `read_report(directory)` to
+inspect a schema 2 report and verify its listed artifact digests. To check
+acceptance, supply the approved SlytherOS Python 3.15 interpreter explicitly.
+
+```python
+from pathlib import Path
+from benchmarks.slytheros.adapter import load_project, verify_report
+
+project = load_project(Path("/path/to/pinned/SlytherOS"))
+report = verify_report(project, Path("/path/to/retained/report"),
+                       python=Path("/path/to/approved/python3.15"))
+```
+
+The adapter checks the runner and policy digests and invokes the project's
+`verify-evidence` command. `passed` preserves the recorded verdict, including
+expected failures in negative controls. `complete` covers the selected inventory,
+including prerequisites. `runner_exit` and `runner_message` preserve the
+acceptance check. A scoped report can pass all its controls while remaining
+ineligible for approval. Approval applies to the verified report only. The
+project's `verify-combined` command governs a full suite collection.

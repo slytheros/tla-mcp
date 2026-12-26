@@ -67,6 +67,23 @@ def test_concurrent_checks_and_trace(service):
     with pytest.raises(ValueError, match="cursor"):
         service.get_counterexample(negative, limit=1, cursor=page.next_cursor)
     assert service.cancel_job(negative).items[0]["state"] == "completed"
+    (service.jobs.root / negative / "trace.jsonl").unlink()
+    assert service.get_counterexample(negative).items[0]["state"] == 1
+    direct = service.jobs.get_evidence(good.snapshot_id, "Counter.tla")
+    assert direct.items[0]["freshness"] == "current"
+    evidence = service.get_evidence(good.snapshot_id, "Counter.tla")
+    item = next(i for i in evidence.items if i["job_id"] == positive)
+    assert item["kind"] == "finite-check" and item["freshness"] == "current"
+    assert not item["project_approved"]
+    blob = service.jobs.root / "artifacts" / item["artifacts"]["stdout"]
+    assert blob.read_bytes() == (service.jobs.root / positive / "stdout").read_bytes()
+    blob.write_bytes(b"changed")
+    damaged = service.get_evidence(good.snapshot_id, "Counter.tla")
+    assert damaged.completeness == "partial"
+    assert next(i for i in damaged.items if i["job_id"] == positive)["freshness"] == "unknown"
+    blob.write_bytes((service.jobs.root / positive / "stdout").read_bytes())
+    (service.config.root / "Pass.cfg").write_text("Changed")
+    assert service.get_evidence(good.snapshot_id, "Counter.tla").items[0]["freshness"] == "stale"
 
 
 @pytest.mark.parametrize(

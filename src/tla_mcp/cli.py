@@ -41,6 +41,11 @@ def parser() -> argparse.ArgumentParser:
     submit.add_argument('--job-timeout-seconds', type=int)
     submit.add_argument('--job-memory-mib', type=int)
     submit.add_argument('--workers', type=int, default=1)
+    evidence = commands.add_parser('get-evidence', help='Inspect retained verification evidence for a target')
+    evidence.add_argument('target')
+    evidence.add_argument('--snapshot-id', required=True)
+    evidence.add_argument('--limit', type=int, default=50)
+    evidence.add_argument('--cursor')
     for name in ('get-job-status', 'cancel-job', 'get-counterexample', 'get-obligations'):
         job = commands.add_parser(name)
         job.add_argument('job_id')
@@ -105,6 +110,8 @@ def main(argv: list[str] | None = None) -> int:
             response = service.get_counterexample(args.job_id, args.limit, args.cursor)
         elif args.command == 'get-obligations':
             response = service.get_obligations(args.job_id, args.limit, args.cursor)
+        elif args.command == 'get-evidence':
+            response = service.get_evidence(args.snapshot_id, args.target, args.limit, args.cursor)
         elif args.command == 'status':
             response = service.workspace_status()
         else:

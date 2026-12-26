@@ -2,8 +2,9 @@
 
 import json
 from dataclasses import dataclass
-from hashlib import sha256
+from hashlib import file_digest, sha256
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from tla_mcp.config import contained_path
 from tla_mcp.domain import ResolutionContext, Snapshot, WorkspaceConfig
@@ -18,6 +19,51 @@ class StagedSource:
 
 class SnapshotInputMismatch(ValueError):
     """A staged source differs from the expected captured input."""
+
+
+def retain_artifacts(root: Path, job_id: str) -> dict[str, str]:
+    """Publish immutable copies atomically, sharing identical logs across jobs."""
+    store = root / "artifacts"
+    store.mkdir(mode=0o700, exist_ok=True)
+    if store.is_symlink():
+        raise ValueError("Invalid artifact directory")
+    artifacts = {}
+    for name in ("stdout", "stderr", "help-stdout", "help-stderr", "obligations.jsonl", "trace.jsonl"):
+        source = root / job_id / name
+        if not source.exists():
+            continue
+        if source.is_symlink() or not source.is_file():
+            raise ValueError("Invalid verification artifact")
+        digest = sha256()
+        with TemporaryDirectory(dir=store) as temporary:
+            staged = Path(temporary) / "blob"
+            with source.open("rb") as stream, staged.open("xb") as copy:
+                while block := stream.read(1024 * 1024):
+                    digest.update(block)
+                    copy.write(block)
+            identity = digest.hexdigest()
+            staged.replace(store / identity)
+            artifacts[name] = identity
+    return artifacts
+
+
+def artifacts_match(root: Path, artifacts: dict[str, str]) -> bool:
+    store = root / "artifacts"
+    if store.is_symlink():
+        return False
+    for identity in set(artifacts.values()):
+        path = store / identity
+        if len(identity) != 64 or any(c not in "0123456789abcdef" for c in identity):
+            return False
+        if path.is_symlink() or not path.is_file():
+            return False
+        try:
+            with path.open("rb") as stream:
+                if file_digest(stream, "sha256").hexdigest() != identity:
+                    return False
+        except OSError:
+            return False
+    return True
 
 
 def stage_file(path: Path, logical: str, boundary: Path, manifest: dict[str, str], staged: Path) -> str:

@@ -10,13 +10,15 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
 from uuid import uuid4
 
 from tla_mcp.adapters import process, tlapm, tlc
-from tla_mcp.adapters.artifacts import read_trace, stage_file, stage_sources
+from tla_mcp.adapters.artifacts import artifacts_match, read_trace, retain_artifacts, stage_file, stage_sources
+from tla_mcp.adapters.project_manifest import load_manifest
 from tla_mcp.adapters.sqlite_store import SQLiteStore
 from tla_mcp.config import contained_path, validate_config
 from tla_mcp.domain import (
@@ -25,9 +27,11 @@ from tla_mcp.domain import (
     ExecutionLimits,
     QueryPage,
     Severity,
+    Snapshot,
     ToolchainConfig,
     WorkspaceConfig,
 )
+from tla_mcp.evidence import Freshness, RequirementLink, evaluate_freshness, input_digest, record
 from tla_mcp.proof_context import _assume_clause, proof_selection
 from tla_mcp.queries import _bound, _cursor, _offset
 from tla_mcp.workspace import capture_workspace, workspace_identity
@@ -71,6 +75,14 @@ class Job:
     state: JobState
     request: VerificationRequest
     result: VerificationResult | None
+
+
+def _runner_identity(tool: str) -> str:
+    adapter = tlapm if tool == "tlapm" else tlc
+    digest = sha256()
+    for path in (__file__, adapter.__file__, process.__file__, Path(__file__).parent / "adapters/artifacts.py"):
+        digest.update(sha256(Path(path).read_bytes()).digest())
+    return digest.hexdigest()
 
 
 def _check_request(request: VerificationRequest, limits: ExecutionLimits) -> None:
@@ -128,6 +140,10 @@ class JobSupervisor:
                 id TEXT PRIMARY KEY, request TEXT NOT NULL, state TEXT NOT NULL,
                 stop INTEGER NOT NULL DEFAULT 0, result TEXT
             )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS evidence (
+                job_id TEXT PRIMARY KEY REFERENCES jobs(id), input_digest TEXT NOT NULL,
+                runner_identity TEXT NOT NULL, policy_identity TEXT, links TEXT NOT NULL, artifacts TEXT
+            )""")
 
     @contextmanager
     def _db(self):
@@ -154,6 +170,13 @@ class JobSupervisor:
         if request.configuration and request.configuration not in dict(snapshot.source_digests):
             raise ValueError("Unknown configuration in the selected snapshot")
         job_id = uuid4().hex
+        try:
+            manifest = load_manifest(self.config.root)
+            links = manifest.for_selection(request.tool, request.target, request.configuration, request.proof)
+            policy = manifest.identity
+        except (ValueError, OSError, RecursionError):
+            policy, links = None, []
+        runner = _runner_identity(request.tool)
         with self._db() as db:
             db.execute("BEGIN IMMEDIATE")
             active = db.execute("""SELECT json_extract(request, '$.workers') FROM jobs
@@ -170,6 +193,9 @@ class JobSupervisor:
             db.execute(
                 "INSERT INTO jobs(id, request, state) VALUES (?, ?, 'queued')", (job_id, json.dumps(asdict(request)))
             )
+            db.execute("INSERT INTO evidence VALUES (?, ?, ?, ?, ?, NULL)", (
+                job_id, input_digest(snapshot), runner, policy, json.dumps([asdict(link) for link in links])
+            ))
         tools = self.config.toolchain
         java = request.tool != "tlapm"
         if not limits.enabled or (java and not (tools.java and tools.tla2tools_jar)) or (not java and not tools.tlapm):
@@ -230,18 +256,104 @@ class JobSupervisor:
     def result(self, job_id: str) -> VerificationResult | None:
         return self.job(job_id).result
 
+    def get_evidence(
+        self, snapshot_id: str, target: str, limit: int = 50, cursor: str | None = None,
+    ) -> QueryPage[dict]:
+        try:
+            _, current = capture_workspace(self.config)
+        except (ValueError, OSError):
+            current = None
+        return self.evidence_page(snapshot_id, target, limit, cursor, current)
+
+    def evidence_page(
+        self, snapshot_id: str, target: str, limit: int, cursor: str | None, current: Snapshot | None,
+    ) -> QueryPage[dict]:
+        _bound(limit, 200, "limit")
+        if not snapshot_id or not target or not target.isprintable() or Path(target).is_absolute() or (
+            ".." in Path(target).parts or Path(target).suffix != ".tla" or Path(target).as_posix() != target
+        ):
+            raise ValueError("Expected a snapshot ID and workspace-relative target")
+        diagnostics = []
+        try:
+            policy = load_manifest(self.config.root).identity
+        except (ValueError, OSError, RecursionError) as exc:
+            policy = None
+            diagnostics.append(Diagnostic("project_manifest", Severity.WARNING, str(exc)))
+        with self._db() as db:
+            # A queued job can finish ahead of an already returned page. Bind
+            # the cursor to the terminal set in the same SQLite read transaction.
+            db.execute("BEGIN")
+            selection = """FROM jobs LEFT JOIN evidence ON jobs.id=evidence.job_id
+                WHERE result IS NOT NULL AND json_extract(request, '$.snapshot_id')=?
+                AND json_extract(request, '$.target')=?"""
+            (count,) = db.execute("SELECT count(*) " + selection, (snapshot_id, target)).fetchone()
+            identity = json.dumps((self.workspace_id, snapshot_id, target, limit, count))
+            offset = _offset(cursor, identity)
+            rows = db.execute(
+                "SELECT request, result, input_digest, runner_identity, policy_identity, links, artifacts "
+                + selection + " ORDER BY jobs.rowid LIMIT ? OFFSET ?",
+                (snapshot_id, target, limit, offset),
+            ).fetchall()
+        if cursor and not rows:
+            raise ValueError("Invalid evidence cursor")
+        items = []
+        size = 0
+        for request, result, inputs, runner, recorded_policy, links, artifacts in rows:
+            request = VerificationRequest(**json.loads(request))
+            result = VerificationResult(**json.loads(result))
+            item = record(
+                result, request, runner_identity=runner, policy_identity=recorded_policy,
+                links=[RequirementLink(**link) for link in json.loads(links or "[]")],
+                artifacts=json.loads(artifacts or "{}"),
+            )
+            item = replace(item, input_digest=inputs)
+            freshness = evaluate_freshness(item, current, runner_identity=_runner_identity(request.tool),
+                                           policy_identity=policy)
+            required = {"stdout", "stderr"} if item.complete else set()
+            if result.evidence.get("obligation_count"):
+                required.add("obligations.jsonl")
+            if result.evidence.get("trace_states"):
+                required.add("trace.jsonl")
+            if recorded_policy is None or artifacts is None or not required <= item.artifacts.keys() or (
+                not artifacts_match(self.root, item.artifacts)
+            ):
+                freshness = Freshness.UNKNOWN
+                diagnostics.append(Diagnostic("evidence_unavailable", Severity.WARNING,
+                                              f"Missing provenance or changed artifacts for {item.job_id}"))
+            data = {**asdict(item), "freshness": freshness}
+            size += len(json.dumps(data))
+            if items and size > 65536:
+                break
+            items.append(data)
+        more = offset + len(items) < count
+        return QueryPage(
+            snapshot_id, tuple(items), tuple(diagnostics),
+            Completeness.PARTIAL if diagnostics or current is None else Completeness.COMPLETE,
+            next_cursor=_cursor(identity, offset + len(items)) if more else None, page_truncated=more,
+        )
+
     def proof_result(self, job_id: str) -> VerificationResult:
         result = self.result(job_id)
         if not result or "obligation_count" not in result.evidence:
             raise ValueError("No TLAPM report for this job")
         return result
 
+    def _artifact(self, job_id: str, name: str) -> Path:
+        with self._db() as db:
+            row = db.execute("SELECT artifacts FROM evidence WHERE job_id=?", (job_id,)).fetchone()
+        if row is None:
+            return self.root / job_id / name  # Jobs recorded before content-addressed storage.
+        artifacts = json.loads(row[0] or "{}")
+        if name not in artifacts or not artifacts_match(self.root, {name: artifacts[name]}):
+            raise ValueError(f"Missing or changed verification artifact: {name}")
+        return self.root / "artifacts" / artifacts[name]
+
     def proof_records(self, result: VerificationResult) -> Iterator[dict]:
         count = result.evidence["obligation_count"]
         if not count:
             return
         number = 0
-        with (self.root / result.job_id / "obligations.jsonl").open() as stream:
+        with self._artifact(result.job_id, "obligations.jsonl").open() as stream:
             for number, line in enumerate(stream, 1):
                 yield json.loads(line)
         if number != count:
@@ -310,7 +422,7 @@ class JobSupervisor:
         total = result.evidence["trace_states"]
         if offset >= total:
             raise ValueError("Counterexample cursor is outside the trace")
-        return read_trace(self.root / job_id / "trace.jsonl", offset, limit, total)
+        return read_trace(self._artifact(job_id, "trace.jsonl"), offset, limit, total)
 
     def _claim(self, job_id: str) -> bool:
         with self._db() as db:
@@ -335,6 +447,12 @@ class JobSupervisor:
             return bool(db.execute("SELECT stop FROM jobs WHERE id=?", (job_id,)).fetchone()[0])
 
     def _finish(self, job_id: str, verdict: tlc.Verdict, *, identity="", digest=None, code=None, evidence=None) -> None:
+        # Large traces must not block admission or cancellation of other jobs.
+        try:
+            artifacts = retain_artifacts(self.root, job_id)
+        except (ValueError, OSError) as exc:
+            artifacts = None
+            verdict = tlc.Verdict("tool_error", f"Cannot retain verification artifacts: {exc}")
         with self._db() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT request, stop FROM jobs WHERE id=? AND result IS NULL", (job_id,)).fetchone()
@@ -359,6 +477,8 @@ class JobSupervisor:
                 [verdict.diagnostic[:2000]] if verdict.diagnostic else [],
             )
             db.execute("UPDATE jobs SET state=?, result=? WHERE id=?", (state, json.dumps(asdict(result)), job_id))
+            if artifacts is not None:
+                db.execute("UPDATE evidence SET artifacts=? WHERE job_id=?", (json.dumps(artifacts), job_id))
 
     def _run_proof(self, job_id: str, request: VerificationRequest, context_id: str, identity: str, work: Path) -> None:
         selection = tlapm.ProofSelection(request.target)
@@ -420,7 +540,9 @@ class JobSupervisor:
                 for attempt in record["attempts"]:
                     attempt["hypotheses"] = _assume_clause(attempt["text"]) if attempt["text"] else None
                 stream.write(json.dumps(record) + "\n")
+        statuses = {attempt.freshness for obligation in report.obligations for attempt in obligation.attempts}
         evidence = {
+            "cache": "cached" if "cached" in statuses else "fresh" if statuses == {"fresh"} else "unknown",
             "selection": asdict(selection), "context_id": context_id, "strict": strict, "complete": report.complete,
             "reported_count": report.count, "obligation_count": len(report.obligations),
             "missing": report.missing, "omitted": report.omitted,
