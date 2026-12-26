@@ -16,6 +16,7 @@ from tla_mcp.domain import (
     Snapshot,
     SymbolKind,
     WorkspaceConfig,
+    combined_coverage,
     semantic_identity,
 )
 from tla_mcp.workspace import capture_workspace
@@ -75,18 +76,24 @@ class SnapshotPublication(Protocol):
         ...
 
     def publish(self, *, validate: Callable[[], None] | None = None) -> None:
-        """Atomically publish the complete staged generation, or raise and change nothing."""
+        """Publish atomically or leave the previous generation intact.
+
+        For each context of the same snapshot, prefer complete over partial over
+        unavailable, then the higher analysis version. Keep the incumbent on ties.
+        Validate the captured inputs before advancing the head in that transaction.
+        """
         ...
 
     def close(self) -> None: ...
 
 
 def coverage(batches: tuple[AnalysisBatch, ...]) -> Completeness:
-    if all(batch.completeness == Completeness.COMPLETE for batch in batches):
-        return Completeness.COMPLETE
-    if all(batch.completeness == Completeness.UNAVAILABLE for batch in batches):
-        return Completeness.UNAVAILABLE
-    return Completeness.PARTIAL
+    return combined_coverage(batch.completeness for batch in batches)
+
+
+def publication_rank(completeness: Completeness, version: int) -> tuple[int, int]:
+    precedence = {Completeness.UNAVAILABLE: 0, Completeness.PARTIAL: 1, Completeness.COMPLETE: 2}
+    return precedence[completeness], version
 
 
 def _candidate_paths(config: WorkspaceConfig, context: ResolutionContext, snapshot: Snapshot) -> set[str]:

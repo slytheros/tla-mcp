@@ -301,3 +301,16 @@ def test_incremental_baseline_uses_submitted_job(monkeypatch):
     monkeypatch.setattr(runner.time, "sleep", lambda _: None)
     assert runner._baseline_evidence(service, "Root.tla", "snapshot") == evidence
     service.get_job_status.assert_called_once_with("new")
+
+
+def test_incremental_baseline_reports_pending_cancellation(monkeypatch):
+    service = Mock()
+    service.config.execution_limits.timeout_seconds = 1
+    service.submit_verification.return_value.items = [{"job_id": "pending", "result": None}]
+    service.cancel_job.return_value.items = [{"job_id": "pending", "result": None}]
+    ticks = iter([0, 12])
+    monkeypatch.setattr(runner.time, "monotonic", lambda: next(ticks))
+    with pytest.raises(TimeoutError, match="Cancellation pending for job pending"):
+        runner._baseline_evidence(service, "Root.tla", "snapshot")
+    service.cancel_job.assert_called_once_with("pending")
+    service.get_evidence.assert_not_called()

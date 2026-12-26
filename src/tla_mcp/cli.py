@@ -11,9 +11,9 @@ from pathlib import Path
 
 from tqdm import tqdm
 
+from tla_mcp.composition import WorkspaceService
 from tla_mcp.config import load_config
 from tla_mcp.domain import ExecutionLimits, ToolchainConfig
-from tla_mcp.main import WorkspaceService
 
 
 def parser() -> argparse.ArgumentParser:
@@ -47,7 +47,8 @@ def parser() -> argparse.ArgumentParser:
     evidence.add_argument('--limit', type=int, default=50)
     evidence.add_argument('--cursor')
     for name in ('get-job-status', 'cancel-job', 'get-counterexample', 'get-obligations'):
-        job = commands.add_parser(name)
+        help_text = "Request cancellation and wait up to five seconds for cleanup" if name == "cancel-job" else None
+        job = commands.add_parser(name, help=help_text)
         job.add_argument('job_id')
         if name in ('get-counterexample', 'get-obligations'):
             job.add_argument('--limit', type=int, default=50)

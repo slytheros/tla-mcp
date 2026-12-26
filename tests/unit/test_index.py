@@ -1,4 +1,5 @@
-from dataclasses import replace
+import weakref
+from dataclasses import fields, replace
 from hashlib import sha256
 from pathlib import Path
 from sqlite3 import connect
@@ -222,6 +223,34 @@ def test_refresh_streams_each_completed_batch_before_the_next(setup):
     # Nothing is staged during the first analysis; the second sees the first batch on disk.
     assert seen == [(1, (0,)), (1, (1,))]
     assert not list(store.state_dir.glob("stage-*"))
+
+
+@pytest.mark.parametrize("workers", [1, 4])
+def test_refresh_does_not_retain_batches_until_publish(setup, workers):
+    config, _, _, _ = setup
+    config = replace(config, execution_limits=replace(config.execution_limits, max_workers=workers))
+    for name in ("Third.tla", "Fourth.tla"):
+        (config.root / "src" / name).write_text(name)
+    batches = []
+
+    class TrackedBatch(AnalysisBatch):
+        __slots__ = ("__weakref__",)
+
+    class TrackingAnalyzer(Analyzer):
+        def analyse(self, context, snapshot):
+            source = super().analyse(context, snapshot)
+            batch = TrackedBatch(**{f.name: getattr(source, f.name) for f in fields(source)})
+            batches.append(weakref.ref(batch))
+            return batch
+
+    def progress(message, completed, total):
+        if message == "Publishing index":
+            assert len(batches) == total == completed
+            assert all(batch() is None for batch in batches)
+
+    index = SemanticIndex(TrackingAnalyzer(), SQLiteStore(config))
+    index.refresh(config, progress=progress)
+    assert len(batches) == 4
 
 
 def test_unchanged_refresh_advances_the_head_without_a_publication(setup, monkeypatch):

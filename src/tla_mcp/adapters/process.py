@@ -1,4 +1,4 @@
-"""Run one approved command in a dedicated Linux verification worker."""
+"""Supervise verification workers and tool processes in an isolated Linux monitor."""
 
 import ctypes
 import os
@@ -8,7 +8,10 @@ import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from multiprocessing import get_context
 from pathlib import Path
+
+from tla_mcp.verification_policy import Execution, Verdict
 
 
 @dataclass(frozen=True)
@@ -19,7 +22,7 @@ class ProcessResult:
 
 
 def enable_subreaper() -> None:
-    """Adopt orphaned grandchildren in this single-purpose worker, never in the MCP server."""
+    """Adopt orphaned grandchildren in the monitor, never in the MCP server."""
     if sys.platform != "linux":
         raise OSError("Verification requires a Linux process supervisor")
     libc = ctypes.CDLL(None, use_errno=True)
@@ -57,3 +60,50 @@ def run_process(command: list[str], work: Path, timeout: float, cancelled: Calla
                 except ChildProcessError:
                     break
     return ProcessResult(proc.returncode, timed_out=expired, cancelled=stopped)
+
+
+def _worker(channel, parent_channel, owner, execute):
+    # Only the monitor owns the lease. The worker requests commands over a
+    # private pipe, so a tool cannot start outside the monitor's cleanup scope.
+    parent_channel.close()
+    if owner is not None:
+        os.close(owner)
+
+    def run(command: list[str], work: Path, timeout: float) -> ProcessResult:
+        channel.send((command, work, timeout))
+        return channel.recv()
+
+    with channel:
+        channel.send(execute(run))
+
+
+def monitor(execute, stopped: Callable[[], bool], owner: int | None) -> Execution:
+    """Own every tool launch and reap the tool group even if the worker exits."""
+    enable_subreaper()
+    context = get_context("fork")
+    parent, child = context.Pipe()
+    worker = context.Process(target=_worker, args=(child, parent, owner, execute))
+    with parent, child:
+        worker.start()
+        child.close()
+        try:
+            while True:
+                message = parent.recv()
+                if isinstance(message, Execution):
+                    worker.join()
+                    if worker.exitcode == 0:
+                        return message
+                    break
+                command, work, timeout = message
+                result = run_process(command, work, timeout, lambda: not worker.is_alive() or stopped())
+                if not worker.is_alive():
+                    break
+                parent.send(result)
+        except (EOFError, BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            if worker.is_alive():
+                worker.kill()
+            worker.join()
+            worker.close()
+    return Execution(Verdict("tool_error", "Verification worker exited unexpectedly"))

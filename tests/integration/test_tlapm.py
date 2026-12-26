@@ -5,7 +5,10 @@ import shutil
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
+from types import SimpleNamespace
 
 import pytest
 
@@ -166,10 +169,12 @@ THEOREM Other == TRUE
 
 
 def test_changed_queued_source(service, monkeypatch):
-    monkeypatch.setattr(service.jobs, "_launch", lambda job: None)
+    def edit_before_launch(job, owner):
+        (service.config.root / "ProofPositive.tla").write_text(SOURCE.replace("Good", "NewGood"))
+        service.jobs._run(job, owner)
+
+    monkeypatch.setattr(service.jobs, "_launch", edit_before_launch)
     job = service.submit_verification("tlapm", "ProofPositive.tla", proof="Good").items[0]["job_id"]
-    (service.config.root / "ProofPositive.tla").write_text(SOURCE.replace("Good", "NewGood"))
-    service.jobs._run(job)
     assert service.jobs.result(job).outcome == "invalid_input"
     assert not (service.jobs.root / job / "help-stdout").exists()
 
@@ -203,6 +208,98 @@ def test_partial_report_is_visible_in_proof_context(service):
     context = service.get_proof_context("Good", job_id=job)
     assert context.completeness == "partial"
     assert any("Truncated Toolbox frame" in d["message"] for d in context.diagnostics)
+
+
+def test_mixed_obligations_identify_missing_attempts(service):
+    if not service.config.toolchain.java:
+        pytest.skip("SANY required for named proofs")
+    executable = service.config.toolchain.tlapm
+    executable.write_text(executable.read_text().replace(
+        "sys.stderr.buffer.write(report)\n",
+        "sys.stderr.buffer.write(report.split(b'@!!status:trivial', 1)[0])\n",
+    ))
+    service.refresh_index()
+    job = service.submit_verification("tlapm", "ProofPositive.tla", proof="Good").items[0]["job_id"]
+    assert finish(service, job).outcome == "tool_error"
+    records = service.get_obligations(job).items
+    assert [item["id"] for item in records if not item["attempts"]] == [2, 3]
+    context = service.get_proof_context("Good", job_id=job)
+    assert [item["obligation_id"] for item in context.items if item["role"] == "obligation"] == [1]
+    warning, = [d for d in context.diagnostics if d["code"] == "obligation_attempts_unavailable"]
+    assert "2, 3" in warning["message"]
+    assert context.completeness == "partial"
+    assert any(d["code"] == "tlapm_report" for d in context.diagnostics)
+    first = service.get_proof_context("Good", job_id=job, limit=1)
+    assert first.next_cursor
+    second = service.get_proof_context("Good", job_id=job, limit=1, cursor=first.next_cursor)
+    assert warning in first.diagnostics and warning in second.diagnostics
+    assert first.items != second.items
+    unrelated = service.get_proof_context("Other", job_id=job)
+    assert not any(d["code"] == "obligation_attempts_unavailable" for d in unrelated.diagnostics)
+
+
+def test_proof_completion_follows_staging_cleanup(service, monkeypatch):
+    jobs = service.jobs
+    monkeypatch.setattr(jobs, "_launch", jobs._run)
+    finish_job = jobs._finish
+    observed = []
+
+    def observe(*args, **kwargs):
+        finish_job(*args, **kwargs)
+        observed.append([p for p in (jobs.root / args[0]).iterdir() if p.is_dir()])
+
+    monkeypatch.setattr(jobs, "_finish", observe)
+    job = service.submit_verification("tlapm", "ProofPositive.tla").items[0]["job_id"]
+    assert observed == [[]]
+    assert jobs.result(job).outcome == "incomplete"
+
+
+@pytest.mark.parametrize("cleanup_error", [False, True])
+def test_cancel_during_proof_cleanup_waits_for_terminal_publication(service, monkeypatch, cleanup_error):
+    jobs = service.jobs
+    monkeypatch.setattr(jobs, "_launch", lambda job, owner: jobs._claim(job))
+    job = service.submit_verification("tlapm", "ProofPositive.tla").items[0]["job_id"]
+    cleanup_started = Event()
+    release = Event()
+    original = shutil.rmtree
+
+    def pause(path):
+        cleanup_started.set()
+        assert release.wait(5)
+        if cleanup_error:
+            raise OSError("cleanup failed")
+        original(path)
+
+    monkeypatch.setattr("tla_mcp.verification.shutil", SimpleNamespace(rmtree=pause))
+    # Run the tool on the test thread. The production monitor only forks in
+    # its isolated interpreter, never in a process with a thread pool.
+    from tla_mcp.adapters.process import run_process
+
+    def run_inline(execute, stopped, owner):
+        return execute(lambda command, work, timeout: run_process(command, work, timeout, stopped))
+
+    monkeypatch.setattr("tla_mcp.verification.process.monitor", run_inline)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        execution = pool.submit(jobs.runtime.execute, job, jobs.job(job).request, None)
+        assert cleanup_started.wait(5)
+        cancellation = pool.submit(service.cancel_job, job)
+        try:
+            deadline = time.monotonic() + 2
+            while not jobs._stopped(job) and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert jobs._stopped(job)
+            assert jobs.result(job) is None
+            assert not cancellation.done()
+        finally:
+            release.set()
+        jobs._finish(job, execution.result(timeout=5))
+        response = cancellation.result(timeout=5)
+    result = response.items[0]["result"]
+    assert result["outcome"] == ("tool_error" if cleanup_error else "cancelled")
+    if cleanup_error:
+        assert "cleanup failed" in result["diagnostics"][0]
+    else:
+        assert not (jobs.root / job / "work").exists()
 
 
 def test_unsupported_strict_mode_cannot_pass(service):

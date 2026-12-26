@@ -8,7 +8,6 @@ from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
 
-from tla_mcp.adapters.tlapm import ProofSelection
 from tla_mcp.domain import (
     Diagnostic,
     Edge,
@@ -31,6 +30,7 @@ from tla_mcp.queries import (
     _offset,
     _page,
 )
+from tla_mcp.verification_policy import ProofSelection
 
 # Preserve strings and symbolic operators, ignore line and nested block comments.
 _TOKEN = re.compile(r'\(\*|\*\)|\\\*[^\n]*|"(?:\\.|[^"\\])*"|<\d+>[\w.]*|'
@@ -203,6 +203,7 @@ class ProofQueries:
             if job_id:
                 span = _proof_span(reader, symbol)
                 linked = []
+                missing = []
                 for obligation in obligations:
                     location = SourceSpan.from_dict(obligation["span"])
                     if obligation["context_id"] != symbol.context_id or location.path != span.path:
@@ -213,17 +214,25 @@ class ProofQueries:
                         continue
                     attempts = obligation["attempts"]
                     text = attempts[-1]["text"] if attempts else None
-                    if text:
-                        hypotheses = attempts[-1]["hypotheses"]
-                        linked.append(ProofContextItem(
-                            "obligation", symbol, text=text[:8192], hypotheses=hypotheses[:8192] if hypotheses else None,
-                            job_id=job_id,
-                            truncated=len(text) > 8192,
-                            obligation_id=obligation["id"], attempt=len(attempts),
-                        ))
+                    if not text:
+                        missing.append(obligation["id"])
+                        continue
+                    hypotheses = attempts[-1]["hypotheses"]
+                    linked.append(ProofContextItem(
+                        "obligation", symbol, text=text[:8192], hypotheses=hypotheses[:8192] if hypotheses else None,
+                        job_id=job_id,
+                        truncated=len(text) > 8192,
+                        obligation_id=obligation["id"], attempt=len(attempts),
+                    ))
                 if linked:
                     items += tuple(linked)
                     diagnostics = tuple(d for d in diagnostics if d.code != "obligation_hypotheses_unavailable")
+                if missing:
+                    ids = ", ".join(map(str, missing[:50]))
+                    if len(missing) > 50:
+                        ids += f" (first 50 of {len(missing)})"
+                    diagnostics += (Diagnostic("obligation_attempts_unavailable", Severity.WARNING,
+                                               f"Missing final attempt text for obligation IDs {ids}"),)
             return _page(snapshot_id, reader, (symbol.context_id,), items[offset:], limit, offset,
                          fingerprint, diagnostics)
 

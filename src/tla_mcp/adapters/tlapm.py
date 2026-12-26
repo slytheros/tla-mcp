@@ -5,24 +5,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from tla_mcp.domain import SourceSpan
+from tla_mcp.verification_policy import ProofSelection
 
 MAX_REPORT_BYTES = 16 * 1024 * 1024
-
-
-@dataclass(frozen=True)
-class ProofSelection:
-    module: str
-    start_line: int = 0
-    end_line: int = 0
-    symbol_id: str | None = None
-    kind: str = "module"
-
-    def __post_init__(self):
-        if (self.start_line, self.end_line) != (0, 0) and not 1 <= self.start_line <= self.end_line:
-            raise ValueError("Invalid proof line range")
-
-    def contains(self, span: SourceSpan) -> bool:
-        return not self.start_line or self.start_line <= span.start_line <= span.end_line <= self.end_line
 
 
 @dataclass(frozen=True)

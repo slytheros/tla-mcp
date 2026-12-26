@@ -8,7 +8,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
-from tla_mcp.main import Response, WorkspaceService
+from tla_mcp.service import Response, WorkspaceOperations
 
 Limit = Annotated[int, Field(strict=True, ge=1, le=200)]
 Depth = Annotated[int, Field(strict=True, ge=1, le=8)]
@@ -22,7 +22,7 @@ def _invoke[**P](operation: Callable[P, Response], *args: P.args, **kwargs: P.kw
         raise ToolError(str(exc)) from exc
 
 
-def create_server(service: WorkspaceService) -> MCPServer:
+def create_server(service: WorkspaceOperations) -> MCPServer:
     server = MCPServer('tla-mcp')
 
     @server.tool()
@@ -94,7 +94,7 @@ def create_server(service: WorkspaceService) -> MCPServer:
 
     @server.tool()
     def cancel_job(job_id: str) -> Response:
-        """Cancel a pending verification or return its existing terminal result."""
+        """Request cancellation. Check job status if cleanup is still pending after five seconds."""
         return _invoke(service.cancel_job, job_id)
 
     @server.tool()

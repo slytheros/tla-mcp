@@ -31,8 +31,9 @@ from tla_mcp.domain import (
     SourceSpan,
     Symbol,
     WorkspaceConfig,
+    combined_coverage,
 )
-from tla_mcp.index import CacheEntry
+from tla_mcp.index import CacheEntry, publication_rank
 from tla_mcp.workspace import capture_workspace, discover, workspace_identity
 
 _SCHEMA_VERSION = 2
@@ -638,18 +639,12 @@ class SnapshotPublication:
                     "LEFT JOIN main.context_analysis USING(context_key) WHERE snapshot_id=?", (snapshot.id,))}
                 if existing and existing.keys() != staged.keys():
                     raise ValueError("Different context inventory for an existing snapshot")
-                rank = {Completeness.UNAVAILABLE: 0, Completeness.PARTIAL: 1, Completeness.COMPLETE: 2}
                 winners = set(staged)
                 for key, value in existing.items():
-                    if (rank[value[0]], value[1]) >= (rank[staged[key][0]], staged[key][1]):
+                    if publication_rank(*value) >= publication_rank(*staged[key]):
                         staged[key] = value
                         winners.remove(key)
-                if all(value == Completeness.COMPLETE for value, _ in staged.values()):
-                    published = Completeness.COMPLETE
-                elif all(value == Completeness.UNAVAILABLE for value, _ in staged.values()):
-                    published = Completeness.UNAVAILABLE
-                else:
-                    published = Completeness.PARTIAL
+                published = combined_coverage(value for value, _ in staged.values())
                 db.execute(
                     """INSERT INTO snapshots VALUES (?, ?, ?, ?, ?)
                        ON CONFLICT(id) DO UPDATE SET completeness=excluded.completeness""",

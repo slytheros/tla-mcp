@@ -1,4 +1,7 @@
+import json
 import os
+import signal
+import subprocess
 import sys
 import time
 from dataclasses import replace
@@ -90,3 +93,41 @@ raise SystemExit(42)
     assert wait_for(lambda: jobs.result(first)).outcome == "tool_error"
     assert wait_for(lambda: jobs.result(second)).outcome == "invalid_input"
     assert not (jobs.root / second / "stdout").exists()
+
+
+def test_monitor_recovers_worker_loss_after_cli_exit(tmp_path):
+    jobs, request = runner(tmp_path, '''
+import os, signal, time
+from pathlib import Path
+if Path(__file__).with_name("second").exists():
+    print("Semantic processing of module Tiny")
+    raise SystemExit(0)
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+child = os.fork()
+if child:
+    monitor = os.getppid()
+    children = Path(f"/proc/{monitor}/task/{monitor}/children").read_text().split()
+    worker, = [pid for pid in children if int(pid) != os.getpid()]
+    Path("pids").write_text(f"{worker} {os.getpid()} {child}")
+time.sleep(60)
+''')
+    args = [sys.executable, "-m", "tla_mcp.main", "--workspace", str(tmp_path),
+            "--java", str(tmp_path / "java"), "--tla2tools-jar", str(tmp_path / "tools.jar"),
+            "--enable-execution", "submit-verification", "sany", "Tiny.tla"]
+    first = json.loads(subprocess.check_output(args, timeout=10))["items"][0]["job_id"]
+    pids = wait_for(lambda: next((jobs.root / first).glob("*/pids"), None))
+    worker, tool, child = map(int, pids.read_text().split())
+    (tmp_path / "second").touch()
+    second = jobs.submit(request)
+    assert jobs.status(second) == JobState.QUEUED
+    os.kill(worker, signal.SIGKILL)
+    result = wait_for(lambda: jobs.result(first))
+    assert result.outcome == "tool_error"
+    assert "worker exited unexpectedly" in result.diagnostics[0]
+    assert not (jobs.root / first / "work").exists()
+    for pid in (worker, tool, child):
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+    assert wait_for(lambda: jobs.result(second)).outcome == "passed"
+    assert jobs.cancel(first) == JobState.FAILED
+    assert jobs.result(first) == result

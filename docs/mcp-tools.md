@@ -73,6 +73,8 @@ All seven query tools accept these optional arguments, with corresponding CLI fl
 
 Dependencies and impact also accept `depth` (`--depth`), 1–8, default 2. References are always direct. Continue a paginated result using the same tool, snapshot, selector or text, context and bounds. A change in coverage for that snapshot also invalidates its cursors.
 
+Search ranks exact qualified names first, then exact short names, then their case-insensitive matches in the same order. Name prefixes precede qualified-name substrings and other text matches. Ties sort by qualified name, context ID and symbol ID before pagination. For a retry of the same snapshot, publication prefers complete over partial over unavailable coverage per context, then the higher analysis version. Ties retain the existing batch.
+
 For direct dependencies, set `depth=1` and optionally `edge_kind` (`--edge-kind`) to `cites`, `expands` or `references`. This filters the graph before pagination and scopes the coverage claim to that relationship. Include the same filter when continuing a page.
 
 Search, definition, references, dependencies and impact accept `concise=true` (`--concise`). This retains the result items, context IDs, freshness, query coverage, limits and actionable query diagnostics. It omits the detailed context counters and routine frontend diagnostics. Use workspace status for the full diagnostics.
@@ -148,7 +150,11 @@ uv run --locked tla-mcp "${args[@]}" cancel-job "$job_id"
 
 The MCP tools are `submit_verification`, `get_job_status`, `get_counterexample`, `get_obligations` and `cancel_job`. Submit with `tool`, `target` and, for TLC, `configuration`. The optional `snapshot_id` must match the current workspace. Omit it to select the current snapshot. The runner checks the snapshot again before staging and verifies each staged file against its captured digest.
 
-Read `items[0].job_id` from the submission response. The job record contains the request, state and result. The result is null while queued or running. A completed TLC job can report `passed` or `property_violated`. Check `result.outcome` for the verdict and `result.evidence` for the process exit code and trace length. Cancellation waits for cleanup and returns the existing state for terminal jobs.
+Read `items[0].job_id` from the submission response. The job record contains the request, state and result. The result is null while queued or running. A completed TLC job can report `passed` or `property_violated`. Check `result.outcome` for the verdict and `result.evidence` for the process exit code and trace length. Cancelling a terminal job returns its existing result.
+
+`cancel_job` and `cancel-job` wait up to five seconds for cancellation and cleanup. If the stop request was recorded but cleanup is still pending, the response contains the job ID, `state: running`, a null result, partial completeness and a `cancellation_pending` diagnostic. Poll `get_job_status` or `get-job-status` with the same ID. A pending response can have unavailable workspace freshness. If the server cannot confirm the stop transaction, it returns an error. Check status or retry cancellation.
+
+Each enabled Linux job has a monitor that survives the submitting CLI. It owns the tool process group and publishes the terminal result after process cleanup and staging removal. Cleanup or retention failures report `tool_error` even when cancellation was requested. The server recovers interrupted launches before they can block the queue. A running job with unconfirmed monitor ownership reports `recovery_required` and retains its worker reservation. This includes older running records without ownership information. Confirm process cleanup before any administrative recovery.
 
 Use `job_id` with the other tools. To continue a trace, send `next_cursor` as `cursor` with the same limit. Pages default to 50 states and allow up to 200. Large states may have a truncated preview. The private job directory under the approved state directory retains the complete trace in `trace.jsonl` when available, along with process logs. Temporary source files and TLC working files are removed after execution.
 
@@ -172,3 +178,5 @@ The runner checks TLAPM's supported flags and requests Toolbox v1 output with ob
 `get_obligations` returns the original sequent and ordered backend attempts, including the printed hypotheses, method, reason, fingerprint and freshness. A failed attempt can precede a successful fallback. Use the same job and limit with `next_cursor` to continue. Large records return a preview marked `truncated`. The private job directory retains `stdout`, `stderr`, the capability probe logs and full records in `obligations.jsonl`.
 
 With `job_id`, proof context defaults to the job's snapshot. Matching `obligation` items identify the job, obligation and final attempt. Their hypotheses come from the actual TLAPM sequent. Source hypotheses retain their conservative provenance. An explicit snapshot must match the job.
+
+When matching obligations lack final attempt text, `obligation_attempts_unavailable` lists their IDs. The diagnostic shows up to 50 IDs and reports the total when truncated. Use `get_obligations` or `get-obligations` to inspect the full inventory. A sequent with no assumptions can still have valid attempt text.

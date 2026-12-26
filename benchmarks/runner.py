@@ -128,7 +128,9 @@ def _baseline_evidence(service: WorkspaceService, target: str, snapshot_id: str)
     deadline = time.monotonic() + service.config.execution_limits.timeout_seconds + 10
     while not job["result"]:
         if time.monotonic() >= deadline:
-            service.cancel_job(job_id)
+            cancellation = service.cancel_job(job_id)
+            if not cancellation.items[0]["result"]:
+                raise TimeoutError(f"SANY evidence timed out for {target}. Cancellation pending for job {job_id}")
             raise TimeoutError(f"SANY evidence timed out for {target}")
         time.sleep(0.05)
         job = service.get_job_status(job_id).items[0]

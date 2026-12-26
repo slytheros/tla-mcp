@@ -120,6 +120,7 @@ def test_search_ranking_and_cursor_binding(graph):
     assert first.page_truncated and first.next_cursor
     second = queries.search(snapshot.id, 'Same', limit=1, cursor=first.next_cursor)
     assert second.items != first.items and not second.next_cursor
+    assert [s.qualified_name for s in (*first.items, *second.items)] == ["A!Same", "B!Same"]
     assert "previous_page" in second.query_coverage.reasons
     assert [s.name for s in queries.search(snapshot.id, 'useful invariant').items] == ['Goal']
     assert queries.search(snapshot.id, '" OR *').items == ()

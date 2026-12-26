@@ -27,6 +27,7 @@ from tla_mcp.domain import (
     Symbol,
     SymbolKind,
     TraversalItem,
+    combined_coverage,
 )
 
 
@@ -44,7 +45,14 @@ class QueryReader(Protocol):
     def instance(self, context_id: str, instance_id: str) -> ModuleInstance: ...
     def lookup(self, selector: str, context_id: str | None) -> tuple[Symbol, ...]: ...
 
-    def search(self, text: str, context_id: str | None, limit: int, offset: int) -> tuple[Symbol, ...]: ...
+    def search(self, text: str, context_id: str | None, limit: int, offset: int) -> tuple[Symbol, ...]:
+        """Rank exact qualified name, exact name, then their case-insensitive matches.
+
+        Next prefer a case-insensitive name prefix, then a qualified-name substring,
+        then remaining text matches. Break ties by qualified name, context ID and
+        symbol ID in ascending order. Apply offset and limit after ordering.
+        """
+        ...
 
     def adjacent(self, context_id: str, symbol_id: str, direction: str) -> Iterator[Edge]: ...
 
@@ -146,10 +154,7 @@ def _page[T](
 ) -> QueryPage[T]:
     selected = set(context_ids)
     context_coverage = tuple((key, status) for key, status in reader.contexts if key in selected)
-    statuses = {status for _, status in context_coverage}
-    completeness = next(iter(statuses)) if len(statuses) == 1 else Completeness.PARTIAL
-    if not statuses:
-        completeness = Completeness.COMPLETE
+    completeness = combined_coverage(status for _, status in context_coverage)
     more = len(items) > limit
     if more:
         extra += (Diagnostic('page_limit', Severity.INFO, 'More results are available using next_cursor.'),)

@@ -20,6 +20,7 @@ Identity rules (see docs/design.md):
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 from hashlib import sha256
@@ -548,6 +549,14 @@ class Completeness(StrEnum):
     COMPLETE = "complete"
     PARTIAL = "partial"
     UNAVAILABLE = "unavailable"
+
+
+def combined_coverage(values: Iterable[Completeness]) -> Completeness:
+    """An empty scope is complete. Mixed coverage is partial."""
+    statuses = set(values)
+    if not statuses:
+        return Completeness.COMPLETE
+    return statuses.pop() if len(statuses) == 1 else Completeness.PARTIAL
 
 
 @dataclass(frozen=True, slots=True)

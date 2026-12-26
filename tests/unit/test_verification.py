@@ -1,8 +1,13 @@
+import subprocess
+import sys
+import time
 from dataclasses import replace
+from threading import Event
 
 import pytest
 
 from tla_mcp.domain import ExecutionLimits, ToolchainConfig, WorkspaceConfig
+from tla_mcp.main import WorkspaceService
 from tla_mcp.verification import JobState, JobSupervisor, VerificationRequest
 from tla_mcp.workspace import capture_workspace
 
@@ -50,7 +55,7 @@ def test_rejected_before_launch(workspace, monkeypatch, changes):
         toolchain=ToolchainConfig(java=workspace.root / "Tiny.tla", tla2tools_jar=workspace.root / "Tiny.tla"),
     )
     jobs = JobSupervisor(config)
-    monkeypatch.setattr(jobs, "_launch", lambda job: pytest.fail("unexpected launch"))
+    monkeypatch.setattr(jobs, "_launch", lambda job, owner: pytest.fail("unexpected launch"))
     request = VerificationRequest(capture_workspace(config)[1].id, "sany", "Tiny.tla")
     with pytest.raises(ValueError):
         jobs.submit(replace(request, **changes))
@@ -63,7 +68,8 @@ def test_queue_limit_and_cancel_before_claim(workspace, monkeypatch):
         toolchain=ToolchainConfig(java=workspace.root / "Tiny.tla", tla2tools_jar=workspace.root / "Tiny.tla"),
     )
     jobs = JobSupervisor(config, queue_size=1)
-    monkeypatch.setattr(jobs, "_launch", lambda job: None)
+    monkeypatch.setattr(jobs, "_launch", lambda job, owner: None)
+    monkeypatch.setattr(jobs.ledger, "_owned", lambda job: True)
     request = VerificationRequest(capture_workspace(config)[1].id, "sany", "Tiny.tla")
     first = jobs.submit(request)
     assert jobs._claim(first)
@@ -75,3 +81,130 @@ def test_queue_limit_and_cancel_before_claim(workspace, monkeypatch):
     assert jobs.cancel(second) == JobState.CANCELLED
     assert not jobs._claim(second)
     assert jobs.result(second).outcome == "cancelled"
+
+
+def test_pending_cancel_is_bounded_and_visible_to_other_callers(workspace, monkeypatch):
+    config = replace(
+        workspace,
+        execution_limits=ExecutionLimits(enabled=True),
+        toolchain=ToolchainConfig(java=workspace.root / "Tiny.tla", tla2tools_jar=workspace.root / "Tiny.tla"),
+    )
+    service = WorkspaceService(config)
+    jobs = service.jobs
+    monkeypatch.setattr(jobs, "_launch", lambda job, owner: jobs._claim(job))
+    job = jobs.submit(VerificationRequest(None, "sany", "Tiny.tla"))
+    started = time.monotonic()
+    response = service.cancel_job(job)
+    assert time.monotonic() - started < 5.5
+    for page in (response, WorkspaceService(config).get_job_status(job)):
+        assert page.completeness == "partial"
+        assert page.items[0]["job_id"] == job
+        assert page.items[0]["state"] == "running"
+        assert page.items[0]["result"] is None
+        assert {"cancellation_pending", "recovery_required"} <= {d["code"] for d in page.diagnostics}
+    assert jobs._stopped(job)
+
+
+def test_interrupted_launch_is_recovered_but_unowned_running_job_is_reserved(workspace, monkeypatch):
+    config = replace(
+        workspace,
+        execution_limits=ExecutionLimits(enabled=True),
+        toolchain=ToolchainConfig(java=workspace.root / "Tiny.tla", tla2tools_jar=workspace.root / "Tiny.tla"),
+    )
+    jobs = JobSupervisor(config, queue_size=0)
+    monkeypatch.setattr(jobs, "_launch", lambda job, owner: None)
+    request = VerificationRequest(None, "sany", "Tiny.tla")
+    abandoned = jobs.submit(request)
+    active = jobs.submit(request)
+    assert jobs.result(abandoned).outcome == "tool_error"
+    with jobs._db() as db:
+        db.execute("UPDATE jobs SET state='running' WHERE id=?", (active,))
+    assert jobs.job_status(active).recovery_required
+    with pytest.raises(ValueError, match="queue is full"):
+        jobs.submit(request)
+    assert jobs.result(active) is None
+
+
+def test_legacy_running_record_keeps_its_reservation(workspace):
+    jobs = JobSupervisor(workspace)
+    job = jobs.submit(VerificationRequest(None, "sany", "Tiny.tla"))
+    with jobs._db() as db:
+        db.execute("UPDATE jobs SET state='running', result=NULL WHERE id=?", (job,))
+        db.execute("ALTER TABLE jobs DROP COLUMN monitored")
+    reopened = JobSupervisor(workspace)
+    assert reopened.job_status(job).recovery_required
+    assert reopened.status(job) == JobState.RUNNING
+    assert reopened.result(job) is None
+
+
+def test_locked_database_does_not_acknowledge_an_unconfirmed_stop(workspace):
+    jobs = JobSupervisor(workspace)
+    job = jobs.submit(VerificationRequest(None, "sany", "Tiny.tla"))
+    with jobs._db() as db:
+        db.execute("BEGIN EXCLUSIVE")
+        fresh = JobSupervisor(workspace)
+        started = time.monotonic()
+        with pytest.raises(TimeoutError, match="Could not confirm cancellation"):
+            fresh.cancel_status(job, started + 0.1)
+        assert time.monotonic() - started < 0.5
+    assert not jobs._stopped(job)
+
+
+def test_retention_failure_is_not_masked_by_cancellation(workspace, monkeypatch):
+    jobs = JobSupervisor(workspace)
+
+    def fail_retention(job_id):
+        with jobs._db() as db:
+            db.execute("UPDATE jobs SET stop=1 WHERE id=?", (job_id,))
+        raise OSError("disk full")
+
+    monkeypatch.setattr(jobs.runtime, "retain", fail_retention)
+    job = jobs.submit(VerificationRequest(None, "sany", "Tiny.tla"))
+    assert jobs.status(job) == JobState.FAILED
+    assert "disk full" in jobs.result(job).diagnostics[0]
+
+
+def test_verification_and_proof_policy_load_without_adapters():
+    subprocess.run([sys.executable, "-I", "-c", '''
+import sys
+class RejectAdapters:
+    def find_spec(self, name, path=None, target=None):
+        if name.startswith(("tla_mcp.adapters", "mcp", "pydantic", "sqlite3")):
+            raise ImportError(name)
+sys.meta_path.insert(0, RejectAdapters())
+from tla_mcp.job_service import JobService
+from tla_mcp.proof_context import ProofQueries
+from tla_mcp.verification_policy import Execution, JobState, Verdict, VerificationRequest, terminal_result
+
+state, result = terminal_result("job", VerificationRequest("snapshot", "tlapm", "Tiny.tla"),
+                                Execution(Verdict("passed")), True)
+assert state == JobState.CANCELLED and result.snapshot_id == "snapshot"
+'''], check=True)
+
+
+def test_terminal_cancel_bounds_slow_freshness_capture(workspace, monkeypatch):
+    service = WorkspaceService(workspace)
+    job = service.jobs.submit(VerificationRequest(None, "sany", "Tiny.tla"))
+    release = Event()
+    finished = Event()
+    current = service._current
+
+    def slow_capture():
+        try:
+            release.wait(2)
+            return current()
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(service, "_current", slow_capture)
+    monkeypatch.setattr("tla_mcp.service.CANCEL_TIMEOUT", 0.1)
+    try:
+        start = time.monotonic()
+        response = service.cancel_job(job)
+        assert time.monotonic() - start < 0.5
+        assert response.items[0]["result"]["outcome"] == "unavailable"
+        assert response.stale is None
+        assert any(d["code"] == "freshness_unavailable" for d in response.diagnostics)
+    finally:
+        release.set()
+        assert finished.wait(2)

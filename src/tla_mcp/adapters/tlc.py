@@ -2,17 +2,10 @@
 
 import json
 import re
-from dataclasses import dataclass
 from pathlib import Path
 
 from tla_mcp.toolchain import CHECK_MAIN, Status, classify
-
-
-@dataclass(frozen=True)
-class Verdict:
-    outcome: str
-    diagnostic: str = ""
-    trace_states: int = 0
+from tla_mcp.verification_policy import Verdict
 
 
 def command(java: Path, jar: Path, work: Path, module: str, cfg: str | None, heap: int, workers: int) -> list[str]:

@@ -4,12 +4,9 @@ import json
 from dataclasses import asdict, dataclass
 from enum import StrEnum
 from hashlib import sha256
-from typing import TYPE_CHECKING
 
 from tla_mcp.domain import Provenance, Snapshot
-
-if TYPE_CHECKING:
-    from tla_mcp.verification import VerificationRequest, VerificationResult
+from tla_mcp.verification_policy import VerificationRequest, VerificationResult
 
 
 class Freshness(StrEnum):
@@ -23,6 +20,22 @@ class RequirementLink:
     requirement: str
     case: str
     provenance: Provenance = Provenance.PROJECT_DECLARED
+
+
+@dataclass(frozen=True)
+class SubmissionEvidence:
+    input_digest: str | None
+    runner_identity: str | None
+    policy_identity: str | None
+    links: list[RequirementLink]
+
+
+@dataclass(frozen=True)
+class StoredEvidence:
+    request: VerificationRequest
+    result: VerificationResult
+    provenance: SubmissionEvidence
+    artifacts: dict[str, str] | None
 
 
 @dataclass(frozen=True)

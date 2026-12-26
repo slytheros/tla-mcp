@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -186,7 +187,41 @@ else:
             assert page['items'][-1]['freshness'] == 'current'
             context = await call('get_proof_context', target='Tiny!Claim', job_id=job_id)
             assert context == cli(launch, 'proof-context', 'Tiny!Claim', '--job-id', job_id)
-            assert any(item['role'] == 'obligation' for item in context['items'])
+            assert any(item['role'] == 'obligation' and item['hypotheses'] is None for item in context['items'])
+            assert not any(d['code'] == 'obligation_attempts_unavailable' for d in context['diagnostics'])
+
+            # A partial Toolbox report keeps the first attempt and leaves the
+            # second obligation pending. Both transports must report the gap.
+            script = tlapm.read_text().replace(
+                "@!!type:obligationsnumber",
+                "@!!type:obligation\n@!!id:2\n@!!loc:4:20:4:27\n@!!status:to be proved\n"
+                "@!!obl:Y\n@!!END\n@!!BEGIN\n@!!type:obligationsnumber",
+            ).replace("@!!count:1", "@!!count:2").replace("[INFO]: All 1 obligation proved.", "@!!BEGIN")
+            tlapm.write_text(script)
+            await call('refresh_index')
+            result = await call('submit_verification', tool='tlapm', target='Tiny.tla', proof='Tiny!Claim')
+            partial_id = result['items'][0]['job_id']
+            assert (await wait_for(partial_id))['items'][0]['result']['outcome'] == 'tool_error'
+            context = await call('get_proof_context', target='Tiny!Claim', job_id=partial_id)
+            assert context == cli(launch, 'proof-context', 'Tiny!Claim', '--job-id', partial_id)
+            assert any(d['code'] == 'obligation_attempts_unavailable' and '2' in d['message']
+                       for d in context['diagnostics'])
+            obligations = await call('get_obligations', job_id=partial_id)
+            assert obligations == cli(launch, 'get-obligations', partial_id)
+            assert not obligations['items'][1]['attempts']
+
+            # Simulate an interrupted monitor in the disposable database.
+            database, = (tmp_path / '.tla-mcp-state').glob('jobs-*/jobs.sqlite3')
+            with sqlite3.connect(database) as db:
+                db.execute("UPDATE jobs SET state='running', result=NULL WHERE id=?", (partial_id,))
+            pending = await call('cancel_job', job_id=partial_id)
+            assert pending == cli(launch, 'cancel-job', partial_id)
+            assert pending['completeness'] == 'partial'
+            assert pending['items'][0]['result'] is None
+            assert {'cancellation_pending', 'recovery_required'} <= {d['code'] for d in pending['diagnostics']}
+            status = await call('get_job_status', job_id=partial_id)
+            assert status == cli(launch, 'get-job-status', partial_id)
+            assert any(d['code'] == 'cancellation_pending' for d in status['diagnostics'])
 
     with TemporaryFile(mode='w+') as log:
         asyncio.run(exercise(log))
