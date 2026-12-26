@@ -1,14 +1,18 @@
+import json
+import sqlite3
 import subprocess
 import sys
 import time
-from dataclasses import replace
+from dataclasses import asdict, replace
 from threading import Event
 
 import pytest
 
+from tla_mcp import cli
 from tla_mcp.domain import ExecutionLimits, ToolchainConfig, WorkspaceConfig
 from tla_mcp.main import WorkspaceService
-from tla_mcp.verification import JobState, JobSupervisor, VerificationRequest
+from tla_mcp.mcp_server import _invoke
+from tla_mcp.verification import JobState, JobSupervisor, VerificationRequest, VerificationResult
 from tla_mcp.workspace import capture_workspace
 
 
@@ -16,6 +20,50 @@ from tla_mcp.workspace import capture_workspace
 def workspace(tmp_path):
     (tmp_path / "Tiny.tla").write_text("---- MODULE Tiny ----\nX == TRUE\n====\n")
     return WorkspaceConfig(tmp_path)
+
+
+def test_obligation_page_budget_and_previews(workspace, monkeypatch):
+    jobs = JobSupervisor(workspace)
+    job = "proof"
+    base = {"id": 1, "span": {}, "status": "proved", "fingerprint": None, "text": "", "attempts": []}
+    padding = 65_536 - len(json.dumps({**base, "job_id": job}))
+    exact = {**base, "text": "x" * padding}
+    attempts = [
+        {"text": "a" * 2000, "hypotheses": None, "method": str(n), "reason": "b" * 2000}
+        for n in range(10)
+    ]
+    oversized = {**base, "id": 2, "text": "x" * (padding + 1), "attempts": attempts}
+    # JSON escapes each non-ASCII character, so even the shortened text exceeds the budget.
+    unicode_record = {**base, "id": 3, "text": "😀" * 8192}
+    records = [exact, oversized, unicode_record, {**base, "id": 4}]
+    artifact = workspace.root / "obligations.jsonl"
+    artifact.write_text("".join(json.dumps(record) + "\n" for record in records))
+    evidence = {"obligation_count": len(records), "complete": True}
+    result = VerificationResult(job, "snapshot", "passed", "tools", None, evidence, [])
+    monkeypatch.setattr(jobs, "proof_result", lambda job_id: result)
+    monkeypatch.setattr(jobs, "_artifact", lambda job_id, name: artifact)
+
+    first = jobs.obligations(job)
+    assert first.items == ({**exact, "job_id": job},)
+    assert first.next_cursor
+    second = jobs.obligations(job, cursor=first.next_cursor)
+    preview, = second.items
+    assert preview["truncated"] and preview["attempt_count"] == 10
+    assert preview["text"] == "x" * 8192
+    assert [attempt["method"] for attempt in preview["attempts"]] == list(map(str, range(2, 10)))
+    assert preview["attempts"][0]["text"] == "a" * 1024
+    assert preview["attempts"][0]["reason"] == "b" * 1024
+    assert second.next_cursor
+    third = jobs.obligations(job, cursor=second.next_cursor)
+    assert third.items == ({
+        "job_id": job, "id": 3, "span": {}, "status": "proved", "fingerprint": None,
+        "attempt_count": 0, "truncated": True,
+    },)
+    assert third.next_cursor
+    last = jobs.obligations(job, cursor=third.next_cursor)
+    assert last.items == ({**records[-1], "job_id": job},)
+    assert not last.next_cursor
+    assert list(jobs.proof_records(result)) == records
 
 
 def test_disabled_is_terminal(workspace):
@@ -83,7 +131,8 @@ def test_queue_limit_and_cancel_before_claim(workspace, monkeypatch):
     assert jobs.result(second).outcome == "cancelled"
 
 
-def test_pending_cancel_is_bounded_and_visible_to_other_callers(workspace, monkeypatch):
+@pytest.fixture
+def running_job(workspace, monkeypatch):
     config = replace(
         workspace,
         execution_limits=ExecutionLimits(enabled=True),
@@ -93,16 +142,72 @@ def test_pending_cancel_is_bounded_and_visible_to_other_callers(workspace, monke
     jobs = service.jobs
     monkeypatch.setattr(jobs, "_launch", lambda job, owner: jobs._claim(job))
     job = jobs.submit(VerificationRequest(None, "sany", "Tiny.tla"))
+    return service, job
+
+
+def test_pending_cancel_is_bounded_and_visible_to_other_callers(running_job):
+    service, job = running_job
+    jobs = service.jobs
     started = time.monotonic()
     response = service.cancel_job(job)
     assert time.monotonic() - started < 5.5
-    for page in (response, WorkspaceService(config).get_job_status(job)):
+    for page in (response, WorkspaceService(service.config).get_job_status(job)):
         assert page.completeness == "partial"
         assert page.items[0]["job_id"] == job
         assert page.items[0]["state"] == "running"
         assert page.items[0]["result"] is None
         assert {"cancellation_pending", "recovery_required"} <= {d["code"] for d in page.diagnostics}
     assert jobs._stopped(job)
+
+
+def test_cancel_reports_database_failure_before_commit(running_job, monkeypatch):
+    service, job = running_job
+    ledger = service.jobs.ledger
+
+    def fail_initialization(db):
+        db.execute("SELECT * FROM missing_table")
+
+    monkeypatch.setattr(ledger, "_initialized", False)
+    monkeypatch.setattr(ledger, "_initialize", fail_initialization)
+    with pytest.raises(OSError, match="Could not confirm cancellation") as error:
+        service.cancel_job(job)
+    assert not isinstance(error.value, TimeoutError)
+    assert isinstance(error.value.__cause__, sqlite3.OperationalError)
+    assert not WorkspaceService(service.config).jobs._stopped(job)
+
+
+def test_cancel_preserves_acknowledgement_after_failed_poll(running_job, monkeypatch, capsys):
+    service, job = running_job
+    ledger = service.jobs.ledger
+
+    def fail_poll(job_id, deadline):
+        with ledger.connect(deadline) as db:
+            db.execute("SELECT * FROM missing_table")
+
+    monkeypatch.setattr(ledger, "status", fail_poll)
+    response = _invoke(service.cancel_job, job)
+    assert service.jobs._stopped(job)
+    assert response.completeness == "partial"
+    assert response.items[0]["state"] == "running"
+    assert response.items[0]["result"] is None
+    diagnostics = {d["code"]: d for d in response.diagnostics}
+    assert "cancellation_pending" in diagnostics
+    assert diagnostics["cancellation_status_unavailable"]["severity"] == "warning"
+    monkeypatch.setattr(cli, "WorkspaceService", lambda *args, **kwargs: service)
+    assert cli.main(["--workspace", str(service.config.root), "cancel-job", job]) == 0
+    assert json.loads(capsys.readouterr().out) == json.loads(json.dumps(asdict(response)))
+
+
+def test_cancel_propagates_unrelated_poll_errors(running_job, monkeypatch):
+    service, job = running_job
+
+    def fail_poll(job_id, deadline):
+        raise OSError("Unrelated failure")
+
+    monkeypatch.setattr(service.jobs.ledger, "status", fail_poll)
+    with pytest.raises(OSError, match="Unrelated failure"):
+        service.cancel_job(job)
+    assert service.jobs._stopped(job)
 
 
 def test_interrupted_launch_is_recovered_but_unowned_running_job_is_reserved(workspace, monkeypatch):

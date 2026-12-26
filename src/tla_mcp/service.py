@@ -110,6 +110,11 @@ class WorkspaceOperations:
         if status.stop_requested and not job.result:
             diagnostics.append(Diagnostic("cancellation_pending", Severity.INFO,
                                           "Cancellation was recorded. Check job status for cleanup completion."))
+        if status.poll_failed:
+            diagnostics.append(Diagnostic(
+                "cancellation_status_unavailable", Severity.WARNING,
+                "Cancellation was recorded, but the latest job status could not be read from the database.",
+            ))
         if status.recovery_required:
             diagnostics.append(Diagnostic("recovery_required", Severity.WARNING,
                                           "Monitor ownership is unconfirmed. The reservation is retained."))

@@ -25,6 +25,7 @@ from tla_mcp.verification_policy import (
     Job,
     JobState,
     JobStatus,
+    JobStoreError,
     Verdict,
     VerificationRequest,
     VerificationResult,
@@ -33,6 +34,27 @@ from tla_mcp.verification_policy import (
 from tla_mcp.workspace import capture_workspace
 
 CANCEL_TIMEOUT = 5.0
+OBLIGATION_PAGE_JSON_LIMIT = 65_536
+OBLIGATION_PREVIEW_TEXT_LIMIT = 8_192
+OBLIGATION_PREVIEW_ATTEMPTS = 8
+ATTEMPT_PREVIEW_FIELD_LIMIT = 1_024
+
+
+def _truncate_obligation(item: dict) -> dict:
+    """Shorten a freshly decoded oversized record in place, leaving the artifact intact."""
+    item["text"] = item["text"][:OBLIGATION_PREVIEW_TEXT_LIMIT]
+    item["attempt_count"] = len(item["attempts"])
+    item["attempts"] = item["attempts"][-OBLIGATION_PREVIEW_ATTEMPTS:]
+    for attempt in item["attempts"]:
+        for key in ("text", "hypotheses", "method", "reason"):
+            if attempt[key]:
+                attempt[key] = attempt[key][:ATTEMPT_PREVIEW_FIELD_LIMIT]
+    item["truncated"] = True
+    if len(json.dumps(item)) <= OBLIGATION_PAGE_JSON_LIMIT:
+        return item
+    return {key: item[key] for key in (
+        "job_id", "id", "span", "status", "fingerprint", "attempt_count", "truncated"
+    )}
 
 
 class JobLedger(Protocol):
@@ -241,23 +263,12 @@ class JobService:
                 continue
             item["job_id"] = job_id
             length = len(json.dumps(item))
-            if len(items) == limit or (items and size + length > 65536):
+            if len(items) == limit or (items and size + length > OBLIGATION_PAGE_JSON_LIMIT):
                 break
-            if length > 65536:
-                # Keep the complete record on disk, even when a single sequent exceeds the page budget.
-                item["text"] = item["text"][:8192]
-                item["attempt_count"] = len(item["attempts"])
-                item["attempts"] = item["attempts"][-8:]
-                for attempt in item["attempts"]:
-                    for key in ("text", "hypotheses", "method", "reason"):
-                        if attempt[key]:
-                            attempt[key] = attempt[key][:1024]
-                item["truncated"] = True
-                if len(json.dumps(item)) > 65536:
-                    item = {key: item[key] for key in (
-                        "job_id", "id", "span", "status", "fingerprint", "attempt_count", "truncated"
-                    )}
+            if length > OBLIGATION_PAGE_JSON_LIMIT:
+                item = _truncate_obligation(item)
             items.append(item)
+            # Charge the original record size so an oversized obligation occupies its own page.
             size += length
         more = offset + len(items) < total
         diagnostics = tuple(Diagnostic("tlapm_report", Severity.WARNING, message) for message in result.diagnostics)
@@ -280,6 +291,8 @@ class JobService:
                 # The stop transaction committed. A contended status read cannot
                 # turn that acknowledgement into a failed cancellation request.
                 break
+            except JobStoreError:
+                return replace(status, poll_failed=True)
         return status
 
     def cancel(self, job_id: str) -> JobState:

@@ -17,6 +17,7 @@ from tla_mcp.verification_policy import (
     Job,
     JobState,
     JobStatus,
+    JobStoreError,
     Verdict,
     VerificationRequest,
     VerificationResult,
@@ -72,7 +73,11 @@ class JobStore:
         except sqlite3.OperationalError as exc:
             if deadline is None:
                 raise
-            raise TimeoutError("Could not confirm cancellation. Retry or check the job status.") from exc
+            # Extended SQLite result codes retain the primary code in the low byte.
+            code = getattr(exc, "sqlite_errorcode", 0) & 0xFF
+            if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise TimeoutError("Could not confirm cancellation. Retry or check the job status.") from exc
+            raise JobStoreError(f"Could not confirm cancellation. Job database error: {exc}") from exc
 
     @staticmethod
     def _lock(directory: Path) -> int:

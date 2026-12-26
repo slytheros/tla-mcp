@@ -47,11 +47,16 @@ class Job:
     result: VerificationResult | None
 
 
+class JobStoreError(OSError):
+    """A job database operation failed for a reason other than lock contention."""
+
+
 @dataclass(frozen=True)
 class JobStatus:
     job: Job
     stop_requested: bool
     recovery_required: bool
+    poll_failed: bool = False
 
 
 @dataclass(frozen=True)
