@@ -229,3 +229,38 @@ def test_failed_session_does_not_contribute_to_reduction():
     assert metrics["median_token_reduction"] is None and metrics["median_time_reduction"] is None
     with pytest.raises(ValueError, match="Duplicate condition"):
         paired_metrics([a, replace(a, run_id="A2")], {"test": OracleEntry(())})
+
+
+def test_filtered_partial_graph_cannot_prove_absence():
+    service = Mock()
+    case = runner.BenchmarkCase("negative", service, "context", "dependencies", "M!Fact", ("cites",))
+    service.get_dependencies.return_value = Response(
+        "snapshot", "workspace", "snapshot", "partial", items=[{"edge": {"kind": "references"}}])
+    record = runner.run_case(case, "system", "session")
+    assert record.status == "incomplete"
+    assert not score(record, OracleEntry(())).passed
+    service.get_dependencies.return_value.completeness = "complete"
+    assert score(runner.run_case(case, "system", "session-2"), OracleEntry(())).passed
+
+
+def test_missing_graph_selector_is_not_a_negative_result():
+    service = Mock()
+    case = runner.BenchmarkCase("negative", service, "context", "dependencies", "M!Missing", ("cites",))
+    service.get_dependencies.return_value = Response(
+        "snapshot", "workspace", "snapshot", "complete", diagnostics=[{"code": "symbol_not_found"}])
+    assert not score(runner.run_case(case, "system", "session"), OracleEntry(())).passed
+
+
+def test_incremental_timeout_keeps_summary_and_completed_baseline():
+    record = {"status": "timeout", "result": None, "process_seconds": 12.0,
+              "completed_build": {"build_seconds": 9.0},
+              "peak_process_tree_rss_bytes": 200,
+              "phase_peak_rss_bytes": {"build_and_setup": 100, "after_build": 200}}
+    summary = runner._summarize_incremental(record)
+    assert summary["status"] == "timeout" and not summary["passed"]
+    assert summary["baseline_seconds"] == 9.0
+    assert summary["peak_rss_bytes"] == 200
+    assert "seconds" not in summary
+    early = runner._summarize_incremental({**record, "completed_build": None})
+    assert early["status"] == "timeout" and early["process_peak_rss_bytes"] == 200
+    assert "peak_rss_bytes" not in early

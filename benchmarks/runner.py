@@ -70,12 +70,17 @@ def run_case(case: BenchmarkCase, condition: str, run_id: str) -> BenchmarkRecor
         operations = {"definition": case.service.get_definition, "dependencies": case.service.get_dependencies,
                       "impact": case.service.analyse_impact, "references": case.service.get_references}
         response = operations[case.operation](case.selector, **kwargs)
+        facts = _facts(case, response.items)
         status = "ok" if response.completeness in {"complete", "partial"} and response.stale is False else "incomplete"
-        if not response.items and response.completeness != "complete":
+        if not facts and response.completeness != "complete":
             status = "incomplete"
-        if response.next_cursor:
+        if any(d["code"] == "ambiguous_selector" or
+               (d["code"] == "symbol_not_found" and case.operation != "definition")
+               for d in response.diagnostics):
+            status = "incomplete"
+        if response.page_truncated or response.next_cursor:
             status = "truncated"
-        return BenchmarkRecord(case.id, condition, run_id, status, _facts(case, response.items),
+        return BenchmarkRecord(case.id, condition, run_id, status, facts,
                                time.monotonic() - started, coverage=response.completeness)
     except (TimeoutError, subprocess.TimeoutExpired) as exc:
         return BenchmarkRecord(case.id, condition, run_id, "timeout", (), time.monotonic() - started, detail=str(exc))
@@ -344,6 +349,19 @@ def _summarize_run(record: dict, passed: bool) -> dict:
     }
 
 
+def _summarize_incremental(record: dict) -> dict:
+    summary = {"status": record["status"], "passed": False, "process_seconds": record["process_seconds"],
+               "process_peak_rss_bytes": record["peak_process_tree_rss_bytes"]}
+    if record["completed_build"]:
+        summary["baseline_seconds"] = record["completed_build"]["build_seconds"]
+        summary["peak_rss_bytes"] = record["phase_peak_rss_bytes"]["after_build"] or None
+    if record["result"]:
+        edit = record["result"]["incremental"]
+        summary.update(seconds=edit["seconds"], passed=edit["passed"],
+                       reanalysed=len(edit["reanalysed"]), reused=len(edit["reused"]))
+    return summary
+
+
 def _main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
@@ -421,7 +439,9 @@ def _main() -> int:
                 reports.append(_summarize_run(record, passed))
             else:
                 failed = True
-                reports.append({"run_id": run_id, "status": record["status"], "passed": False})
+                reports.append({"run_id": run_id, "status": record["status"], "passed": False,
+                                "process_seconds": record["process_seconds"],
+                                "peak_rss_bytes": record["peak_process_tree_rss_bytes"]})
         key = "composition-probe" if args.composition_probe else suite
         summaries[key] = {"build_seconds": builds, "median_build_seconds": median(builds) if builds else None,
                             "build_range_seconds": [min(builds), max(builds)] if builds else None,
@@ -432,14 +452,9 @@ def _main() -> int:
             spec = {**run_settings, "suite": "interaction", "run_id": run_id,
                     "state": str(output / f"{run_id}.state"), "workers": 1, "warm_queries": 0, "edit": edit}
             record = _measure(spec, output, args.run_timeout)
-            result = record["result"]
             print(f"{run_id}: {record['status']} in {record['process_seconds']:.2f}s", flush=True)
-            if result:
-                incremental = result["incremental"]
-                summaries[run_id] = {"seconds": incremental["seconds"], "passed": incremental["passed"],
-                                     "reanalysed": len(incremental["reanalysed"]), "reused": len(incremental["reused"]),
-                                     "peak_rss_bytes": record["phase_peak_rss_bytes"]["after_build"]}
-            failed |= not result or not result["incremental"]["passed"]
+            summaries[run_id] = _summarize_incremental(record)
+            failed |= not summaries[run_id]["passed"]
     _write(output / "summary.json", summaries)
     return int(failed)
 

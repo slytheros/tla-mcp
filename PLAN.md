@@ -321,7 +321,11 @@ Execution approach
 2. Freeze the navigation oracle and query workload from source. Run the existing index and query services in isolated processes, retain per-run results, and compare the measurements with the proposed targets.
 3. Freeze six paired tasks, validate deterministic scoring and matched-session aggregation, and require a separately approved budget before running agent sessions.
 
-The [benchmark guide](docs/benchmark.md) records the replay procedure, coverage limits and host results. All six product suites are measured; the full composition build exceeded the proposed 2400-second cap in two attempts and is recorded as an explicit performance finding, with a single-root composition probe providing the reproducible composition measurement. The 12 benchmark tests passed, including the pinned-corpus and live replay tests. The full suite passed 194 tests with one existing skip unrelated to this task. Ruff passed. The paired agent tasks and rubrics are frozen. The 12 agent sessions require an approved budget.
+The [benchmark guide](docs/benchmark.md) records replay inputs, coverage and host results. Five suites completed three cold builds and three warm sessions each. Two full composition attempts timed out after 2,400 seconds each. The single-root probe passed its oracle. The 12 paired agent sessions require an approved execution budget.
+
+The 26 December 2026 review corrected negative scoring for partial graphs and missing selectors, and retained failed incremental runs in the summary. All 15 benchmark tests passed on the pinned corpus. The regression suite passed 195 tests with three scratch-file skips. Ruff passed.
+
+- [ ] Complete the full composition measurement and its warm sessions. The two timeouts establish a performance failure but leave the full graph and its query latency unmeasured.
 
 ### Task 8. Job execution and TLC (R3)
 
