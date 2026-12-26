@@ -258,6 +258,123 @@ def test_direct_store_rejects_stale_snapshot(setup):
     assert store.open_snapshot(first.workspace_id).id == first.id
 
 
+def test_publication_stages_without_publishing(setup):
+    config, store, generation = setup
+    snapshot, batches = generation()
+    context, = discover(config)
+    with store.open_publication(snapshot, (context,)) as publication:
+        publication.stage(context, batches[0])
+        with pytest.raises(KeyError):
+            store.open_snapshot(snapshot.workspace_id, snapshot.id)
+    with pytest.raises(KeyError):
+        store.open_snapshot(snapshot.workspace_id, snapshot.id)
+    assert not list(store.state_dir.glob("stage-*"))
+
+
+def test_publication_publishes_one_atomic_generation(setup):
+    config, store, generation = setup
+    snapshot, batches = generation()
+    context, = discover(config)
+    with store.open_publication(snapshot, (context,)) as publication:
+        publication.stage(context, batches[0])
+        publication.publish()
+    published, graph = store.read_generation(snapshot.workspace_id)
+    assert published.id == snapshot.id
+    assert published.completeness == Completeness.PARTIAL
+    assert graph == batches
+    assert store.open_snapshot(snapshot.workspace_id).id == snapshot.id
+
+
+def test_publication_retry_replaces_rows_without_duplicate_keys(setup):
+    config, store, generation = setup
+    snapshot, batches = generation()
+    context, = discover(config)
+    unavailable = AnalysisBatch(context.id, snapshot.id)
+
+    with store.open_publication(snapshot, (context,)) as first:
+        first.stage(context, unavailable)
+        first.publish()
+    assert store.read_generation(snapshot.workspace_id)[0].completeness == Completeness.UNAVAILABLE
+
+    # Retrying the same snapshot id must overwrite the rows the first generation left behind.
+    with store.open_publication(snapshot, (context,)) as retry:
+        retry.stage(context, batches[0])
+        retry.publish()
+    published, graph = store.read_generation(snapshot.workspace_id)
+    assert published.completeness == Completeness.PARTIAL
+    assert graph == batches
+    with sqlite3.connect(store.path) as db:
+        assert db.execute("SELECT COUNT(*) FROM symbol_fts").fetchone() == (2,)
+        assert db.execute("SELECT COUNT(*) FROM contexts").fetchone() == (1,)
+
+    # A worse retry keeps the better graph and still touches no primary key twice.
+    with store.open_publication(snapshot, (context,)) as worse:
+        worse.stage(context, unavailable)
+        worse.publish()
+    assert store.read_generation(snapshot.workspace_id) == (published, batches)
+    with sqlite3.connect(store.path) as db:
+        assert db.execute("SELECT COUNT(*) FROM symbol_fts").fetchone() == (2,)
+
+
+def test_publication_rejects_incomplete_inventory(setup):
+    config, store, generation = setup
+    snapshot, _batches = generation()
+    context, = discover(config)
+    publication = store.open_publication(snapshot, (context,))
+    try:
+        with pytest.raises(ValueError, match="Missing or unexpected"):
+            publication.publish()
+    finally:
+        publication.close()
+    assert not list(store.state_dir.glob("stage-*"))
+
+
+def test_publication_rejects_foreign_and_duplicate_batches(setup):
+    config, store, generation = setup
+    snapshot, batches = generation()
+    context, = discover(config)
+    with store.open_publication(snapshot, (context,)) as publication:
+        with pytest.raises(ValueError, match="different context or snapshot"):
+            publication.stage(context, replace(batches[0], snapshot_id="elsewhere"))
+        with pytest.raises(ValueError, match="root module"):
+            publication.stage(context, replace(batches[0], input_digests=()))
+        publication.stage(context, batches[0])
+        with pytest.raises(ValueError, match="Duplicate context batches"):
+            publication.stage(context, batches[0])
+
+
+def test_publication_interruption_preserves_head(setup):
+    config, store, generation = setup
+    first, batches = generation()
+    store.replace_snapshot(first, batches)
+    (config.root / "A.tla").write_text("version 2")
+    second, _ = generation()
+    script = """
+import os
+import sys
+from pathlib import Path
+from tla_mcp.adapters.sqlite_store import SQLiteStore
+from tla_mcp.domain import AnalysisBatch, WorkspaceConfig
+from tla_mcp.workspace import capture, discover
+config = WorkspaceConfig(Path(sys.argv[1]))
+store = SQLiteStore(config)
+contexts = discover(config)
+snapshot = capture(config, contexts)
+batches = tuple(AnalysisBatch(c.id, snapshot.id) for c in contexts)
+with store.open_publication(snapshot, contexts) as publication:
+    for context, batch in zip(contexts, batches):
+        publication.stage(context, batch)
+    publication.publish(validate=lambda: os._exit(47))
+"""
+    result = subprocess.run([sys.executable, "-c", script, str(config.root)], check=False)
+    assert result.returncode == 47
+    reopened = SQLiteStore(config)
+    assert reopened.open_snapshot(first.workspace_id).id == first.id
+    assert reopened.read_batches(first.id) == batches
+    with pytest.raises(KeyError):
+        reopened.open_snapshot(first.workspace_id, second.id)
+
+
 def test_complete_graph_cannot_omit_its_root_input(setup):
     _, store, generation = setup
     snapshot, batches = generation()

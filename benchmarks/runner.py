@@ -205,8 +205,13 @@ def _worker(spec: dict) -> dict:
                          *(root / library_path for library_path in config.module_search_paths)))
         suite = replace(suite, roots=(path,))
     service = WorkspaceService(config)
+    service.index.processes = spec.get("processes", False)
     started = time.monotonic()
-    status = service.refresh_index()
+
+    def progress(message: str, completed: int, total: int) -> None:
+        print(f"{time.monotonic() - started:.2f}s {completed}/{total} {message}", flush=True)
+
+    status = service.refresh_index(progress=progress)
     build = time.monotonic() - started
     result = {"build_seconds": build, "coverage": _diagnostics(status),
               "database_bytes": sum(p.stat().st_size for p in service.store.state_dir.glob("*.sqlite3*")),
@@ -375,6 +380,7 @@ def _main() -> int:
     modes.add_argument("--incremental-only", action="store_true", help="Run just the two disposable interaction edits")
     modes.add_argument("--composition-probe", action="store_true", help="Measure the single S04 root separately")
     parser.add_argument("--workers", type=int, default=2)
+    parser.add_argument("--processes", action="store_true", help="Use isolated Python analysis workers")
     parser.add_argument("--java-heap-mib", type=int, default=1024)
     parser.add_argument("--module-timeout", type=int, default=120)
     parser.add_argument("--run-timeout", type=int, default=1200)
@@ -416,7 +422,7 @@ def _main() -> int:
     run_settings = {
         "revision": revision, "root": str(root), "java": str(java), "jar": str(jar), "tlaps": str(tlaps),
         "workers": args.workers, "java_heap_mib": args.java_heap_mib, "module_timeout": args.module_timeout,
-        "run_timeout": args.run_timeout,
+        "run_timeout": args.run_timeout, "processes": args.processes,
     }
     suite_workloads = () if args.incremental_only else args.suites
     for suite in suite_workloads:

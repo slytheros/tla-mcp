@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from dataclasses import replace
+from multiprocessing import get_context
 from typing import Protocol, runtime_checkable
 
 from tla_mcp.config import validate_config
@@ -45,12 +46,32 @@ class IndexStore(Protocol):
         self, workspace_id: str, snapshot_id: str | None = None,
     ) -> tuple[Snapshot, tuple[AnalysisBatch, ...]]: ...
 
+    def advance_head(self, snapshot: Snapshot) -> None: ...
+
+    def open_publication(self, snapshot: Snapshot, contexts: tuple[ResolutionContext, ...]) -> SnapshotPublication:
+        """Stream validated batches to disk before a single atomic publication."""
+        ...
+
     def replace_snapshot(
         self, snapshot: Snapshot, batches: tuple[AnalysisBatch, ...], *,
         contexts: tuple[ResolutionContext, ...] = (), validate: Callable[[], None] | None = None,
     ) -> None:
         """Revalidate captured inputs and atomically publish the complete generation."""
         ...
+
+
+class SnapshotPublication(Protocol):
+    """Staging boundary used to stream completed batches to disk before one atomic publish."""
+
+    def stage(self, context: ResolutionContext, batch: AnalysisBatch) -> None:
+        """Validate and persist one completed batch without making it visible."""
+        ...
+
+    def publish(self, *, validate: Callable[[], None] | None = None) -> None:
+        """Atomically publish the complete staged generation, or raise and change nothing."""
+        ...
+
+    def close(self) -> None: ...
 
 
 def coverage(batches: tuple[AnalysisBatch, ...]) -> Completeness:
@@ -129,12 +150,17 @@ def _rebase(batch: AnalysisBatch, snapshot: Snapshot) -> AnalysisBatch:
     return replace(batch, snapshot_id=snapshot.id, symbols=symbols, edges=edges, instances=instances, proofs=proofs)
 
 
+def _analyse_and_stage(analyse: Callable, stage: Callable, context: ResolutionContext) -> None:
+    stage(context, analyse(context))
+
+
 class SemanticIndex:
     """Coordinate discovery, semantic analysis and atomic index publication."""
 
-    def __init__(self, analyzer: SemanticAnalyzer, store: IndexStore):
+    def __init__(self, analyzer: SemanticAnalyzer, store: IndexStore, *, processes: bool = False):
         self.analyzer = analyzer
         self.store = store
+        self.processes = processes
 
     def refresh(self, workspace: WorkspaceConfig, *, progress: ProgressCallback | None = None) -> Snapshot:
         config = validate_config(workspace)
@@ -148,53 +174,75 @@ class SemanticIndex:
         except KeyError:
             previous, stored_batches = None, ()
         previous_batches = {batch.context_id: batch for batch in stored_batches}
-        batches: dict[str, AnalysisBatch] = {}
         total = len(contexts)
 
-        def record(context: ResolutionContext, batch: AnalysisBatch) -> None:
-            if batch.context_id != context.id or batch.snapshot_id != snapshot.id:
-                raise ValueError("Analyzer returned a batch for a different context or snapshot")
-            if any(diagnostic.code == "snapshot_mismatch" for diagnostic in batch.diagnostics):
-                raise ValueError("Source snapshot changed during analysis")
-            batches[context.id] = batch
-
-        pending = []
+        # A single pass in discovery order both reports reuse and partitions the work.
+        # Reused batches are restated from the previous generation rather than re-analysed.
+        reused: list[tuple[ResolutionContext, AnalysisBatch]] = []
+        pending: list[ResolutionContext] = []
         for context in contexts:
             cached = previous_batches.get(context.id)
             if previous and cached and _can_reuse(config, context, previous, snapshot, cached):
                 if progress is not None:
-                    progress(f"Reusing {context.root_module}", len(batches), total)
-                record(context, _rebase(cached, snapshot))
+                    progress(f"Reusing {context.root_module}", len(reused), total)
+                reused.append((context, _rebase(cached, snapshot)))
             else:
                 pending.append(context)
 
-        def analyse(context: ResolutionContext) -> AnalysisBatch:
-            return self.analyzer.analyse(context, snapshot)
+        if not pending and previous and previous.id == snapshot.id:
+            # Nothing changed: revalidate and advance the head without republishing data.
+            if progress is not None:
+                progress("Publishing index", total, total)
+            self.store.advance_head(snapshot)
+            return self.store.open_snapshot(snapshot.workspace_id, snapshot.id)
 
-        if pending and isinstance(self.analyzer, PreparedSemanticAnalyzer):
-            analyse = self.analyzer.prepare(config, contexts, snapshot)
-        workers = min(len(pending), config.execution_limits.max_workers)
-        if workers <= 1:
-            for context in pending:
-                if progress is not None:
-                    progress(f"Analysing {context.root_module}", len(batches), total)
-                record(context, analyse(context))
-        else:
-            executor = ThreadPoolExecutor(max_workers=workers)
-            try:
-                if progress is not None:
-                    progress(f"Analysing with {workers} workers", len(batches), total)
-                futures = {executor.submit(analyse, context): context for context in pending}
-                for future in as_completed(futures):
-                    context = futures[future]
-                    record(context, future.result())
+        # Stream each completed batch into the sidecar so peak memory tracks the number of
+        # in-flight analyses instead of the size of the whole generation.
+        publication = self.store.open_publication(snapshot, contexts)
+        try:
+            for context, batch in reused:
+                publication.stage(context, batch)
+
+            def default_analyse(context: ResolutionContext) -> AnalysisBatch:
+                return self.analyzer.analyse(context, snapshot)
+
+            base_analyse = (
+                self.analyzer.prepare(config, contexts, snapshot)
+                if isinstance(self.analyzer, PreparedSemanticAnalyzer) else default_analyse
+            )
+
+            completed = len(reused)
+            workers = min(len(pending), config.execution_limits.max_workers)
+            if workers <= 1:
+                for context in pending:
                     if progress is not None:
-                        progress(f"Analysed {context.root_module}", len(batches), total)
-            finally:
-                executor.shutdown(wait=True, cancel_futures=True)
+                        progress(f"Analysing {context.root_module}", completed, total)
+                    _analyse_and_stage(base_analyse, publication.stage, context)
+                    completed += 1
+            else:
+                # A spawned worker can parse XML without contending for the parent's GIL.
+                # Only completion signals cross the process boundary.
+                if self.processes:
+                    executor = ProcessPoolExecutor(max_workers=workers, mp_context=get_context("spawn"))
+                else:
+                    executor = ThreadPoolExecutor(max_workers=workers)
+                try:
+                    if progress is not None:
+                        progress(f"Analysing with {workers} workers", completed, total)
+                    futures = {executor.submit(_analyse_and_stage, base_analyse, publication.stage, context): context
+                               for context in pending}
+                    for future in as_completed(futures):
+                        context = futures[future]
+                        future.result()
+                        completed += 1
+                        if progress is not None:
+                            progress(f"Analysed {context.root_module}", completed, total)
+                finally:
+                    executor.shutdown(wait=True, cancel_futures=True)
 
-        result = tuple(batches[context.id] for context in contexts)
-        if progress is not None:
-            progress("Publishing index", total, total)
-        self.store.replace_snapshot(snapshot, result, contexts=contexts)
+            if progress is not None:
+                progress("Publishing index", total, total)
+            publication.publish()
+        finally:
+            publication.close()
         return self.store.open_snapshot(snapshot.workspace_id, snapshot.id)

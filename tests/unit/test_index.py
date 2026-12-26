@@ -1,6 +1,7 @@
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
+from sqlite3 import connect
 from threading import Barrier, Lock
 
 import pytest
@@ -199,3 +200,104 @@ def test_invalid_batch_input_rejected(setup):
     with pytest.raises(ValueError, match="input"):
         store.replace_snapshot(snapshot, (replace(batch, input_digests=(("outside.tla", "hash"),)),))
     assert store.open_snapshot(first.workspace_id) == first
+
+
+def staged_contexts(store):
+    """Report how many batches each live sidecar has streamed so far."""
+    counts = []
+    for directory in sorted(store.state_dir.glob("stage-*")):
+        db = connect(directory / "stage.sqlite3")
+        try:
+            counts.append(db.execute("SELECT COUNT(*) FROM contexts").fetchone()[0])
+        finally:
+            db.close()
+    return len(counts), tuple(counts)
+
+
+def test_refresh_streams_each_completed_batch_before_the_next(setup):
+    config, analyzer, store, index = setup
+    seen = []
+    analyzer.mutate = lambda: seen.append(staged_contexts(store))
+    index.refresh(config)
+    # Nothing is staged during the first analysis; the second sees the first batch on disk.
+    assert seen == [(1, (0,)), (1, (1,))]
+    assert not list(store.state_dir.glob("stage-*"))
+
+
+def test_unchanged_refresh_advances_the_head_without_a_publication(setup, monkeypatch):
+    config, analyzer, store, index = setup
+    first = index.refresh(config)
+    analyzer.calls.clear()
+    opened = []
+    original = store.open_publication
+    monkeypatch.setattr(
+        store, "open_publication",
+        lambda snapshot, contexts=(): opened.append(snapshot.id) or original(snapshot, contexts),
+    )
+    assert index.refresh(config) == first
+    assert analyzer.calls == []
+    assert opened == []
+    assert store.read_batches(first.id)
+    assert not list(store.state_dir.glob("stage-*"))
+
+
+def test_analysis_failure_midway_preserves_head_and_removes_sidecar(setup):
+    config, _analyzer, store, index = setup
+    first = index.refresh(config)
+    (config.root / "lib/C.tla").write_text("changed transitive import")
+    snapshot = capture(config, discover(config))
+    assert snapshot.id != first.id
+
+    class FailingAnalyzer(Analyzer):
+        def analyse(self, context, captured):
+            if context.root_module == "src/A.tla":
+                raise RuntimeError("analyzer exploded")
+            return super().analyse(context, captured)
+
+    index = SemanticIndex(FailingAnalyzer(), store)
+    with pytest.raises(RuntimeError, match="analyzer exploded"):
+        index.refresh(config)
+    assert store.open_snapshot(first.workspace_id) == first
+    with pytest.raises(KeyError):
+        store.read_batches(snapshot.id)
+    assert not list(store.state_dir.glob("stage-*"))
+
+
+def test_parallel_refresh_streams_and_publishes_every_context(setup):
+    config, _analyzer, _, _ = setup
+    config = replace(config, execution_limits=replace(config.execution_limits, max_workers=2))
+    for name in ("Third.tla", "Fourth.tla"):
+        (config.root / "src" / name).write_text(name)
+    store = SQLiteStore(config)
+    analyzer = Analyzer()
+    snapshot = SemanticIndex(analyzer, store).refresh(config)
+    assert sorted(analyzer.calls) == ["src/A.tla", "src/Fourth.tla", "src/Independent.tla", "src/Third.tla"]
+    fresh = Analyzer()
+    assert store.read_batches(snapshot.id) == tuple(
+        sorted((fresh.analyse(c, snapshot) for c in discover(config)), key=lambda b: b.context_id)
+    )
+    assert not list(store.state_dir.glob("stage-*"))
+
+
+def test_parallel_failure_publishes_nothing(setup):
+    config, _analyzer, _, _ = setup
+    config = replace(config, execution_limits=replace(config.execution_limits, max_workers=2))
+    store = SQLiteStore(config)
+    first = SemanticIndex(Analyzer(), store).refresh(config)
+    (config.root / "src/A.tla").write_text("second")
+    (config.root / "src/Independent.tla").write_text("second")
+    snapshot = capture(config, discover(config))
+
+    class FailingAnalyzer(Analyzer):
+        def analyse(self, context, captured):
+            if context.root_module == "src/A.tla":
+                raise RuntimeError("analyzer exploded")
+            return super().analyse(context, captured)
+
+    index = SemanticIndex(FailingAnalyzer(), store)
+    with pytest.raises(RuntimeError, match="analyzer exploded"):
+        index.refresh(config)
+    assert store.open_snapshot(first.workspace_id) == first
+    with pytest.raises(KeyError):
+        store.read_batches(snapshot.id)
+    assert not list(store.state_dir.glob("stage-*"))

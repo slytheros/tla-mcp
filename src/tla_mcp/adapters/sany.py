@@ -43,6 +43,7 @@ import xml.parsers.expat
 from bisect import bisect_right
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from functools import partial
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -1120,14 +1121,13 @@ class SanyAdapter:
         """Use the index's validated capture until its final publication check."""
         if workspace != self.config or workspace_identity(workspace) != (snapshot.workspace_id, snapshot.config_digest):
             raise ValueError("Analysis snapshot belongs to a different workspace configuration")
-        approved = frozenset(contexts)
+        return partial(self._analyse_prepared, frozenset(contexts), snapshot)
 
-        def analyse(context: ResolutionContext) -> AnalysisBatch:
-            if context not in approved:
-                raise ValueError("Unexpected resolution context for captured workspace")
-            return self._analyse(context, snapshot, validate=False)
-
-        return analyse
+    def _analyse_prepared(self, approved: frozenset[ResolutionContext], snapshot: Snapshot,
+                          context: ResolutionContext) -> AnalysisBatch:
+        if context not in approved:
+            raise ValueError("Unexpected resolution context for captured workspace")
+        return self._analyse(context, snapshot, validate=False)
 
     def _analyse(self, context: ResolutionContext, snapshot: Snapshot, *, validate: bool) -> AnalysisBatch:
         candidates: dict[str, _StagedSource] = {}

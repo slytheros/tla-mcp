@@ -5,10 +5,13 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import tempfile
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
-from dataclasses import asdict
+from contextlib import closing, contextmanager
+from dataclasses import fields
+from functools import partial
 from pathlib import Path
+from typing import Self
 
 from tla_mcp.config import contained_path, validate_config
 from tla_mcp.domain import (
@@ -22,7 +25,6 @@ from tla_mcp.domain import (
     Symbol,
     WorkspaceConfig,
 )
-from tla_mcp.index import coverage
 from tla_mcp.workspace import capture_workspace, discover, workspace_identity
 
 _SCHEMA_VERSION = 1
@@ -114,6 +116,15 @@ CREATE TABLE IF NOT EXISTS diagnostics (
     FOREIGN KEY (snapshot_id, context_id) REFERENCES contexts(snapshot_id, context_id) ON DELETE CASCADE
 );
 """
+
+
+def _fields(item):
+    # Avoid recursively deep-copying the entire graph before serializing it.
+    return {field.name: getattr(item, field.name) for field in fields(item)}
+
+
+def _encode(item) -> str:
+    return json.dumps(item, default=_fields, separators=(",", ":"))
 
 
 class SQLiteStore:
@@ -213,6 +224,28 @@ class SQLiteStore:
                 raise KeyError(snapshot_id)
             yield SQLiteQueryReader(db, snapshot_id)
 
+    def advance_head(self, snapshot: Snapshot) -> None:
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self._open_snapshot(db, snapshot.workspace_id, snapshot.id)
+            self._publish_head(db, snapshot)
+            db.commit()
+
+    def _publish_head(self, db: sqlite3.Connection, snapshot: Snapshot) -> None:
+        if capture_workspace(self.config)[1] != snapshot:
+            raise ValueError("Source snapshot changed during analysis")
+        db.execute(
+            """INSERT INTO index_head VALUES (?, ?)
+               ON CONFLICT(workspace_id) DO UPDATE SET snapshot_id=excluded.snapshot_id""",
+            (snapshot.workspace_id, snapshot.id),
+        )
+
+    def open_publication(
+        self, snapshot: Snapshot, contexts: tuple[ResolutionContext, ...] = (),
+    ) -> SnapshotPublication:
+        """Open a staged publication that streams batches to disk before one atomic publish."""
+        return SnapshotPublication(self, snapshot, contexts or discover(self.config))
+
     def replace_snapshot(
         self, snapshot: Snapshot, batches: tuple[AnalysisBatch, ...], *,
         contexts: tuple[ResolutionContext, ...] = (), validate: Callable[[], None] | None = None,
@@ -220,101 +253,149 @@ class SQLiteStore:
         """Publish every context together, retaining all other snapshot generations."""
         if snapshot.workspace_id != self.workspace_id or snapshot.config_digest != self.config_digest:
             raise ValueError("Snapshot belongs to a different workspace configuration")
-        context_map = {context.id: context for context in (contexts or discover(self.config))}
-        batch_ids = {batch.context_id for batch in batches}
-        if len(batch_ids) != len(batches):
-            raise ValueError("Duplicate context batches")
-        manifest = dict(snapshot.source_digests)
-        for batch in batches:
-            if batch.snapshot_id != snapshot.id:
-                raise ValueError("Batch belongs to a different snapshot")
-            if any(manifest.get(path) != digest for path, digest in batch.input_digests):
-                raise ValueError("Batch input is missing from or differs from the captured manifest")
-            context = context_map.get(batch.context_id)
-            if (
-                context and (batch.symbols or batch.completeness == Completeness.COMPLETE)
-                and context.root_module not in dict(batch.input_digests)
-            ):
-                raise ValueError("Batch input closure is missing its root module")
-            ids = {symbol.id for symbol in batch.symbols}
-            if len(ids) != len(batch.symbols):
-                raise ValueError("Duplicate semantic identity within context")
-            if any(symbol.context_id != batch.context_id for symbol in batch.symbols):
-                raise ValueError("Symbol belongs to a different context")
-            if any(edge.source_id not in ids or edge.target_id not in ids for edge in batch.edges):
-                raise ValueError("Semantic edge has a missing endpoint")
-        if batch_ids != context_map.keys():
-            raise ValueError("Missing or unexpected context batches")
-
-        with self._connect() as db:
-            db.execute("BEGIN IMMEDIATE")
-            try:
-                existing = self._read_batches(db, snapshot.id)
-                if existing:
-                    # The first publication of each context at a coverage level is stable.
-                    # Concurrent retries may improve coverage without discarding a better graph.
-                    prior = {batch.context_id: batch for batch in existing}
-                    if prior.keys() != batch_ids:
-                        raise ValueError("Different context inventory for an existing snapshot")
-                    rank = {Completeness.UNAVAILABLE: 0, Completeness.PARTIAL: 1, Completeness.COMPLETE: 2}
-                    batches = tuple(
-                        prior[batch.context_id]
-                        if rank[prior[batch.context_id].completeness] >= rank[batch.completeness] else batch
-                        for batch in batches
-                    )
-
-                # Stage changed data, keeping other snapshots and the existing head intact.
-                if existing != tuple(sorted(batches, key=lambda batch: batch.context_id)) or db.execute(
-                    "SELECT 1 FROM snapshots WHERE id=?", (snapshot.id,)
-                ).fetchone() is None:
-                    db.execute("DELETE FROM symbol_fts WHERE snapshot_id=?", (snapshot.id,))
-                    db.execute("DELETE FROM contexts WHERE snapshot_id=?", (snapshot.id,))
-                    db.execute("DELETE FROM files WHERE snapshot_id=?", (snapshot.id,))
-                    db.execute(
-                        """INSERT INTO snapshots VALUES (?, ?, ?, ?, ?)
-                           ON CONFLICT(id) DO UPDATE SET completeness=excluded.completeness""",
-                        (snapshot.id, snapshot.workspace_id, snapshot.toolchain_digest, snapshot.config_digest,
-                         coverage(batches)),
-                    )
-                    db.executemany("INSERT INTO files VALUES (?, ?, ?)",
-                                   ((snapshot.id, path, digest) for path, digest in snapshot.source_digests))
-                    for batch in batches:
-                        self._insert_batch(db, batch, context_map[batch.context_id])
-                if validate is not None:
-                    validate()
-                if capture_workspace(self.config)[1] != snapshot:
-                    raise ValueError("Source snapshot changed during analysis")
-                db.execute(
-                    """INSERT INTO index_head VALUES (?, ?)
-                       ON CONFLICT(workspace_id) DO UPDATE SET snapshot_id=excluded.snapshot_id""",
-                    (snapshot.workspace_id, snapshot.id),
-                )
-                db.commit()
-            except BaseException:
-                db.rollback()
-                raise
+        with self.open_publication(snapshot, contexts) as publication:
+            for batch in batches:
+                context = publication.contexts.get(batch.context_id)
+                if context is None:
+                    raise ValueError("Missing or unexpected context batches")
+                publication.stage(context, batch)
+            publication.publish(validate=validate)
 
     @staticmethod
     def _insert_batch(db: sqlite3.Connection, batch: AnalysisBatch, context: ResolutionContext) -> None:
         key = (batch.snapshot_id, batch.context_id)
         paths = json.dumps([str(path) for path in context.ordered_library_paths])
         db.execute("INSERT INTO contexts VALUES (?, ?, ?, ?, ?, ?)",
-                   (*key, context.root_module, paths, batch.completeness, json.dumps(asdict(batch))))
+                   (*key, context.root_module, paths, batch.completeness, _encode(batch)))
         db.executemany("INSERT INTO context_inputs VALUES (?, ?, ?)",
                        ((*key, path) for path, _ in batch.input_digests))
         db.executemany(
             "INSERT INTO symbols VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             ((*key, s.id, s.kind, s.name, s.qualified_name, s.module, s.span.path if s.span else None,
-              s.statement, json.dumps(asdict(s))) for s in batch.symbols),
+              s.statement, _encode(s)) for s in batch.symbols),
         )
         db.executemany("INSERT INTO symbol_fts VALUES (?, ?, ?, ?, ?, ?)",
                        ((*key, s.id, s.name, s.statement, s.comments) for s in batch.symbols))
         db.executemany("INSERT INTO edges VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                       ((*key, i, e.source_id, e.target_id, e.kind, e.provenance, json.dumps(asdict(e)))
+                       ((*key, i, e.source_id, e.target_id, e.kind, e.provenance, _encode(e))
                         for i, e in enumerate(batch.edges)))
         db.executemany("INSERT INTO diagnostics VALUES (?, ?, ?, ?, ?, ?)",
-                       ((*key, i, d.code, d.severity, json.dumps(asdict(d)))
+                       ((*key, i, d.code, d.severity, _encode(d))
                         for i, d in enumerate(batch.diagnostics)))
+
+
+_TABLES = ("contexts", "context_inputs", "symbols", "edges", "diagnostics", "symbol_fts")
+
+
+def _stage(path: Path, snapshot: Snapshot, contexts: dict, context: ResolutionContext, batch: AnalysisBatch) -> None:
+    if context != contexts.get(context.id) or batch.context_id != context.id or batch.snapshot_id != snapshot.id:
+        raise ValueError("Analyzer returned a batch for a different context or snapshot")
+    if any(diagnostic.code == "snapshot_mismatch" for diagnostic in batch.diagnostics):
+        raise ValueError("Source snapshot changed during analysis")
+    manifest = dict(snapshot.source_digests)
+    if any(manifest.get(name) != digest for name, digest in batch.input_digests):
+        raise ValueError("Batch input is missing from or differs from the captured manifest")
+    if (batch.symbols or batch.completeness == Completeness.COMPLETE) and context.root_module not in dict(
+        batch.input_digests
+    ):
+        raise ValueError("Batch input closure is missing its root module")
+    ids = {symbol.id for symbol in batch.symbols}
+    if len(ids) != len(batch.symbols):
+        raise ValueError("Duplicate semantic identity within context")
+    if any(symbol.context_id != batch.context_id for symbol in batch.symbols):
+        raise ValueError("Symbol belongs to a different context")
+    if any(edge.source_id not in ids or edge.target_id not in ids for edge in batch.edges):
+        raise ValueError("Semantic edge has a missing endpoint")
+    # Each worker has its own connection. A failed write aborts the entire private publication.
+    with closing(sqlite3.connect(path, timeout=300)) as db:
+        db.execute("PRAGMA journal_mode=OFF")
+        db.execute("PRAGMA synchronous=OFF")
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("SELECT 1 FROM contexts WHERE context_id=?", (context.id,)).fetchone():
+            raise ValueError("Duplicate context batches")
+        SQLiteStore._insert_batch(db, batch, context)
+        db.commit()
+
+
+class SnapshotPublication:
+    """Stage batches in a disposable database and publish one validated generation."""
+
+    def __init__(self, store: SQLiteStore, snapshot: Snapshot, contexts: tuple[ResolutionContext, ...]):
+        if snapshot.workspace_id != store.workspace_id or snapshot.config_digest != store.config_digest:
+            raise ValueError("Snapshot belongs to a different workspace configuration")
+        self.store = store
+        self.snapshot = snapshot
+        self.contexts = {context.id: context for context in contexts}
+        self._directory = tempfile.TemporaryDirectory(prefix="stage-", dir=store.state_dir)
+        self.path = Path(self._directory.name) / "stage.sqlite3"
+        # Only the destination needs indexes, FTS and foreign-key checks. The sidecar
+        # contains no committed workspace state and can be discarded on interruption.
+        with store._connect() as db:
+            db.execute("ATTACH DATABASE ? AS stage", (str(self.path),))
+            db.execute("PRAGMA stage.journal_mode=OFF")
+            for table in _TABLES:
+                db.execute(f"CREATE TABLE stage.{table} AS SELECT * FROM main.{table} WHERE 0")
+        self.stage = partial(_stage, self.path, snapshot, self.contexts)
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback) -> None:
+        self.close()
+
+    def close(self) -> None:
+        self._directory.cleanup()
+
+    def publish(self, *, validate: Callable[[], None] | None = None) -> None:
+        snapshot = self.snapshot
+        with self.store._connect() as db:
+            db.execute("ATTACH DATABASE ? AS stage", (str(self.path),))
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                staged = {key: Completeness(value) for key, value in db.execute(
+                    "SELECT context_id, completeness FROM stage.contexts")}
+                if staged.keys() != self.contexts.keys():
+                    raise ValueError("Missing or unexpected context batches")
+                existing = {key: Completeness(value) for key, value in db.execute(
+                    "SELECT context_id, completeness FROM main.contexts WHERE snapshot_id=?", (snapshot.id,))}
+                if existing and existing.keys() != staged.keys():
+                    raise ValueError("Different context inventory for an existing snapshot")
+                rank = {Completeness.UNAVAILABLE: 0, Completeness.PARTIAL: 1, Completeness.COMPLETE: 2}
+                winners = set(staged)
+                for key, value in existing.items():
+                    if rank[value] >= rank[staged[key]]:
+                        staged[key] = value
+                        winners.remove(key)
+                if all(value == Completeness.COMPLETE for value in staged.values()):
+                    published = Completeness.COMPLETE
+                elif all(value == Completeness.UNAVAILABLE for value in staged.values()):
+                    published = Completeness.UNAVAILABLE
+                else:
+                    published = Completeness.PARTIAL
+                db.execute(
+                    """INSERT INTO snapshots VALUES (?, ?, ?, ?, ?)
+                       ON CONFLICT(id) DO UPDATE SET completeness=excluded.completeness""",
+                    (snapshot.id, snapshot.workspace_id, snapshot.toolchain_digest, snapshot.config_digest, published),
+                )
+                db.executemany("INSERT OR IGNORE INTO files VALUES (?, ?, ?)",
+                               ((snapshot.id, path, digest) for path, digest in snapshot.source_digests))
+                if winners:
+                    condition = ""
+                    if existing:
+                        db.execute("CREATE TEMP TABLE winners(context_id TEXT PRIMARY KEY)")
+                        db.executemany("INSERT INTO winners VALUES (?)", ((key,) for key in winners))
+                        condition = " WHERE context_id IN (SELECT context_id FROM winners)"
+                        for table in reversed(_TABLES):
+                            db.execute(f"DELETE FROM main.{table}" + condition + " AND snapshot_id=?", (snapshot.id,))
+                    for table in _TABLES:
+                        db.execute(f"INSERT INTO main.{table} SELECT * FROM stage.{table}" + condition)
+                if validate is not None:
+                    validate()
+                self.store._publish_head(db, snapshot)
+                db.commit()
+            except BaseException:
+                db.rollback()
+                raise
 
 
 class SQLiteQueryReader:
