@@ -214,3 +214,40 @@ def test_graph_reader_retains_sany_warnings(tmp_path):
     assert result.modules[0].is_root
     assert result.diagnostics[0].code == "sany_warning"
     assert result.diagnostics[0].message == "Warning"
+
+
+@pytest.mark.parametrize("record", [
+    "struct\t2\t1\ttheorem_definition\tM:3:1:3:10",
+    "struct\t1\t2\tmodule_export\tM:3:1:3:10",
+    "ref\t2\t1\ttheorem_definition\tuse\tM:3:1:3:10\t",
+])
+def test_reject_invalid_structural_facts(tmp_path, record):
+    graph = tmp_path / "graph.tsv"
+    graph.write_text(
+        "sany-graph-4\tM\n"
+        "entry\t1\tModuleNode\tM\t0\t0\t1\tM:1:1:6:4\n"
+        "entry\t2\tTheoremNode\t\t0\t0\t1\tM:3:1:3:10\n"
+        f"{record}\nbody\t1\nend\t5\n"
+    )
+    with pytest.raises(ValueError, match="structural fact"):
+        sany.read_graph(graph)
+
+
+def test_structural_facts_keep_sites_and_feed_exports(tmp_path):
+    graph = tmp_path / "graph.tsv"
+    graph.write_text(
+        "sany-graph-4\tM\n"
+        "entry\t1\tModuleNode\tM\t0\t0\t1\tM:1:1:6:4\n"
+        "entry\t2\tTheoremDefNode\tT\t0\t0\t1\tM:3:1:3:10\n"
+        "entry\t3\tTheoremNode\t\t0\t0\t1\tM:3:1:3:10\n"
+        "struct\t1\t2\tmodule_export\tM:3:1:3:10\n"
+        "struct\t3\t2\ttheorem_definition\tM:3:1:3:10\n"
+        "body\t1\nend\t7\n"
+    )
+    result = sany.read_graph(graph)
+    assert result.modules[0].export_uids == ("2",)
+    assert result.scanned_owners == ("1",)
+    assert not result.references
+    assert [f.kind for f in result.structural_facts] == ["module_export", "theorem_definition"]
+    assert result.structural_facts[0].span.end_column == 11
+    assert result_from_json(json.dumps(to_jsonable(result))) == result

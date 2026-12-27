@@ -142,6 +142,12 @@ public final class SanyGraph implements ASTConstants {
         write("ref", owner.getUid(), target.getUid(), relation, role, span(site), token);
     }
 
+    private void structural(LevelNode owner, LevelNode target, String relation, SemanticNode site)
+            throws IOException {
+        declare(target);
+        write("struct", owner.getUid(), target.getUid(), relation, span(site));
+    }
+
     private void parameters(LevelNode owner, FormalParamNode[] params) throws IOException {
         if (params != null) {
             for (FormalParamNode param : params) {
@@ -229,7 +235,7 @@ public final class SanyGraph implements ASTConstants {
         declare(theorem);
         ThmOrAssumpDefNode def = theorem.getDef();
         if (def != null) {
-            reference(theorem, def, "theorem_definition", "use", theorem);
+            structural(theorem, def, "theorem_definition", theorem);
             parameters(def, def.getParams());
         }
         expression(def == null ? theorem : def, theorem.getTheorem(), "reference");
@@ -303,7 +309,7 @@ public final class SanyGraph implements ASTConstants {
             if (!visited.add(assumption.getUid())) continue;
             declare(assumption);
             ThmOrAssumpDefNode def = assumption.getDef();
-            if (def != null) reference(assumption, def, "assumption_use", "use", assumption);
+            if (def != null) structural(assumption, def, "assumption_use", assumption);
             expression(assumption, assumption.getAssume(), "reference");
             write("body", assumption.getUid());
         }
@@ -312,14 +318,16 @@ public final class SanyGraph implements ASTConstants {
     }
 
     private void export(ModuleNode module, SymbolNode symbol) throws IOException {
-        if (!symbol.isLocal()) reference(module, symbol, "module_export", "use", symbol);
+        if (!symbol.isLocal()) structural(module, symbol, "module_export", symbol);
         else declare(symbol);
     }
 
     public static void main(String[] args) throws Exception {
         String source = args[0];
         SpecObj spec = new SpecObj(source, new SimpleFilenameToStream());
+        long start = System.nanoTime();
         int status = SANY.frontEndMain(spec, source, System.err);
+        long resolved = System.nanoTime();
         if (status != 0 || spec.getErrorLevel() != 0 || spec.getRootModule() == null) {
             System.err.println(spec.getParseErrors());
             System.err.println(spec.getSemanticErrors());
@@ -327,12 +335,15 @@ public final class SanyGraph implements ASTConstants {
         }
         try (BufferedWriter output = Files.newBufferedWriter(Path.of(args[1]), StandardCharsets.UTF_8)) {
             SanyGraph graph = new SanyGraph(output);
-            graph.write("sany-graph-3", spec.getRootModule().getName());
+            graph.write("sany-graph-4", spec.getRootModule().getName());
             for (String warning : spec.getSemanticErrors().getWarnings()) {
                 graph.write("warning", Base64.getEncoder().encodeToString(warning.getBytes(StandardCharsets.UTF_8)));
             }
             for (ModuleNode module : spec.getExternalModuleTable().getModuleNodes()) graph.module(module);
             graph.write("end", graph.records);
+        }
+        if (args.length == 3) {
+            Files.writeString(Path.of(args[2]), (resolved - start) + " " + (System.nanoTime() - resolved));
         }
     }
 }

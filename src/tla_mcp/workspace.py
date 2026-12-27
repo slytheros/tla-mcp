@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
 from collections.abc import Iterator
 from dataclasses import asdict, fields
 from hashlib import file_digest, sha256
@@ -26,14 +28,23 @@ def _scan(directory: Path, boundary: Path, state: Path, ancestors: frozenset[Pat
         return
     if canonical in ancestors:
         raise ValueError(f"Directory symlink cycle: {directory}")
-    for path in sorted(directory.iterdir()):
-        resolved = contained_path(path, boundary)
+    with os.scandir(canonical) as entries:
+        children = sorted(entries, key=lambda entry: entry.name)
+    for entry in children:
+        path = directory / entry.name
+        # A plain child of an approved canonical directory is already contained.
+        # Resolve links explicitly, including links to ignored files.
+        mode = entry.stat(follow_symlinks=False).st_mode
+        resolved = canonical / entry.name
+        if stat.S_ISLNK(mode):
+            resolved = contained_path(resolved, boundary)
+            mode = resolved.stat().st_mode
         if resolved.is_relative_to(state):
             continue
-        if resolved.is_dir():
+        if stat.S_ISDIR(mode):
             yield from _scan(path, boundary, state, ancestors | {canonical})
         elif path.suffix in _INPUT_SUFFIXES:
-            if not resolved.is_file():
+            if not stat.S_ISREG(mode):
                 raise ValueError(f"Expected regular input file: {path}")
             yield path
 

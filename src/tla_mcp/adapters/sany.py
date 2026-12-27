@@ -41,6 +41,7 @@ Verified XML shapes (see docs/design-notes.md and tests/fixtures/xml):
 from __future__ import annotations
 
 import base64
+import json
 import os
 import re
 import time
@@ -79,6 +80,7 @@ from tla_mcp.domain import (
     Severity,
     Snapshot,
     SourceSpan,
+    StructuralFact,
     Symbol,
     SymbolKind,
     WorkspaceConfig,
@@ -307,7 +309,7 @@ class _Records:
             for uid, entry in by_uid.items():
                 if entry.kind == "TheoremNode" and entry.def_uid is None:
                     unnamed[uid] = SymbolKind.PROOF_STEP if uid in step_uids else SymbolKind.THEOREM
-                elif entry.kind == "AssumeNode" and not any(
+                elif entry.kind == "AssumeNode" and entry.def_uid is None and not any(
                     ref["refkind"] == RefKind.ASSUMPTION_USE for ref in entry.refs
                 ):
                     unnamed[uid] = SymbolKind.ASSUMPTION
@@ -989,19 +991,27 @@ def _graph_span(value: str) -> dict[str, Any] | None:
     return {"filename": filename, "lb": lb, "cb": cb, "le": le, "ce": ce}
 
 
+_STRUCTURAL_KINDS = {
+    RefKind.MODULE_EXPORT: ("ModuleNode", SYMBOL_KINDS),
+    RefKind.THEOREM_DEFINITION: ("TheoremNode", {"TheoremDefNode"}),
+    RefKind.ASSUMPTION_USE: ("AssumeNode", {"AssumeDef"}),
+}
+
+
 def read_graph(path: Path, max_body_references: int = DEFAULT_MAX_BODY_REFERENCES) -> AnalysisResult:
     """Read the helper's versioned TSV stream. Reject truncated or inconsistent graphs."""
     started = time.monotonic()
     records = _Records(max_body_references=max_body_references)
     entries: dict[str, _EntryRec] = {}
     scanned: set[str] = set()
+    structural: list[StructuralFact] = []
     wrappers: dict[str, list[SourceSpan]] = {}
     warnings = []
     instance = None
     subst = None
     with path.open(encoding="utf-8") as stream:
         version, records.root_module = stream.readline().rstrip("\n").split("\t")
-        if version not in {"sany-graph-1", "sany-graph-2", "sany-graph-3"} or not records.root_module:
+        if version not in {"sany-graph-1", "sany-graph-2", "sany-graph-3", "sany-graph-4"} or not records.root_module:
             raise ValueError("Unsupported SANY graph header")
         for count, line in enumerate(stream, 1):
             op, *fields = line.rstrip("\n").split("\t")
@@ -1016,12 +1026,12 @@ def read_graph(path: Path, max_body_references: int = DEFAULT_MAX_BODY_REFERENCE
                 entry = _EntryRec(uid, kind, int(level), name, int(arity), int(code), _graph_span(span))
                 entries[uid] = entry
                 records.add_entry(entry)
-            elif op == "body" and version == "sany-graph-3":
+            elif op == "body" and version in {"sany-graph-3", "sany-graph-4"}:
                 uid, = fields
                 if uid not in entries or uid in scanned:
                     raise ValueError("Invalid SANY body marker")
                 scanned.add(uid)
-            elif op == "wrapper" and version == "sany-graph-3":
+            elif op == "wrapper" and version in {"sany-graph-3", "sany-graph-4"}:
                 uid, location = fields
                 site = _graph_span(location)
                 if not entries[uid].origin_uid or not site:
@@ -1032,6 +1042,22 @@ def read_graph(path: Path, max_body_references: int = DEFAULT_MAX_BODY_REFERENCE
                 if not origin.isdecimal() or origin == uid or entries[uid].origin_uid is not None:
                     raise ValueError("Invalid SANY origin")
                 entries[uid].origin_uid = origin
+            elif op == "struct" and version == "sany-graph-4":
+                owner, target, relation, span = fields
+                entry = entries[owner]
+                kind = RefKind(relation)
+                expected = _STRUCTURAL_KINDS.get(kind)
+                if (not expected or entry.kind != expected[0] or target not in entries
+                        or entries[target].kind not in expected[1]):
+                    raise ValueError("Invalid SANY structural fact")
+                if kind == RefKind.MODULE_EXPORT:
+                    entry.exports.append(target)
+                elif entry.def_uid is not None:
+                    raise ValueError("Duplicate SANY definition")
+                else:
+                    entry.def_uid = target
+                site = _graph_span(span)
+                structural.append(StructuralFact(owner, target, kind, _make_span(site) if site else None))
             elif op == "ref":
                 if version != "sany-graph-1":
                     owner, target, relation, role, span, token = fields
@@ -1040,6 +1066,8 @@ def read_graph(path: Path, max_body_references: int = DEFAULT_MAX_BODY_REFERENCE
                     token = ""
                 entry = entries[owner]
                 kind = RefKind(relation)
+                if version == "sany-graph-4" and kind in _STRUCTURAL_KINDS:
+                    raise ValueError("Expected SANY structural fact")
                 target_kind = entries[target].kind
                 tag = "TheoremDefRef" if target_kind == "TheoremDefNode" else target_kind + "Ref"
                 if kind == RefKind.INSTANCE_VALUE:
@@ -1080,10 +1108,11 @@ def read_graph(path: Path, max_body_references: int = DEFAULT_MAX_BODY_REFERENCE
             raise ValueError("Incomplete SANY graph")
     result = records._build(standard_names=frozenset(), xml_bytes=0, parse_seconds=time.monotonic() - started,
                             include_unnamed=True)
-    if version == "sany-graph-3" and not any(m.is_root and m.uid in scanned for m in result.modules):
+    if version in {"sany-graph-3", "sany-graph-4"} and not any(m.is_root and m.uid in scanned for m in result.modules):
         raise ValueError("Missing SANY root scan marker")
     return replace(result, diagnostics=(*result.diagnostics, *warnings),
-                   scanned_owners=tuple(sorted(scanned)) if version == "sany-graph-3" else None,
+                   scanned_owners=tuple(sorted(scanned)) if version in {"sany-graph-3", "sany-graph-4"} else None,
+                   structural_facts=tuple(structural),
                    instance_wrappers={uid: tuple(sites) for uid, sites in wrappers.items()})
 
 
@@ -1323,8 +1352,9 @@ class SanyAdapter:
     analysis_version = 2
 
     def __init__(self, config: WorkspaceConfig, *, max_body_references: int = DEFAULT_MAX_BODY_REFERENCES,
-                 heap_mib: int | None = None):
+                 heap_mib: int | None = None, profile_dir: Path | None = None):
         self.config = validate_config(config)
+        self.profile_dir = profile_dir
         self.max_body_references = max_body_references
         self.heap_mib = config.execution_limits.memory_mib if heap_mib is None else heap_mib
         if not 0 < self.heap_mib <= config.execution_limits.memory_mib:
@@ -1376,7 +1406,9 @@ class SanyAdapter:
             config.state_dir.mkdir(parents=True, exist_ok=True)
             with TemporaryDirectory(prefix="sany-", dir=config.state_dir) as directory:
                 work = Path(directory)
+                stage_start = time.monotonic()
                 candidates = stage_sources(config, context, snapshot, work)
+                source_seconds = time.monotonic() - stage_start
                 root = work / Path(context.root_module).name
                 tc = Toolchain(
                     str(java), jar,
@@ -1390,6 +1422,8 @@ class SanyAdapter:
                 if helper:
                     command = [tc.java, *tc.java_opts, "-cp", os.pathsep.join(map(str, (jar, helper))),
                                "tla2sany.semantic.SanyGraph", str(root), str(graph)]
+                    if self.profile_dir is not None:
+                        command.append(str(work / "timing"))
                 else:
                     command = check_command(tc, root, ())
                 checked = run_process(tc, command, cwd=work, env=env)
@@ -1399,6 +1433,7 @@ class SanyAdapter:
                     } or "Unknown operator" in checked.stdout_tail + checked.stderr_tail else Completeness.UNAVAILABLE
                     return failure(checked.status, checked.stdout_tail + checked.stderr_tail, status)
 
+                decode_start = time.monotonic()
                 if helper:
                     result = read_graph(graph, self.max_body_references)
                 else:
@@ -1421,7 +1456,23 @@ class SanyAdapter:
                     or kinds - SYMBOL_KINDS - {"TheoremNode", "AssumeNode"}
                 ):
                     return failure(DiagnosticCode.FRONTEND_UNAVAILABLE, "Unrecognized or incomplete SANY graph")
-                return _build_batch(result, context, snapshot, candidates, jar)
+                converted = time.monotonic()
+                batch = _build_batch(result, context, snapshot, candidates, jar)
+                if self.profile_dir is not None and helper:
+                    timing = work / "timing"
+                    if timing.exists():
+                        resolution, traversal = map(int, timing.read_text().split())
+                        times = {
+                            "source_staging": source_seconds,
+                            "java_process": decode_start - started,
+                            "sany_resolution": resolution / 1e9,
+                            "java_traversal": traversal / 1e9,
+                            "python_decode": converted - decode_start,
+                            "python_conversion": time.monotonic() - converted,
+                            "graph_bytes": graph.stat().st_size,
+                        }
+                        (self.profile_dir / f"{context.id}.json").write_text(json.dumps(times))
+                return batch
         except SnapshotInputMismatch as exc:
             return failure("snapshot_mismatch", str(exc))
         except (OSError, ValueError, KeyError, IndexError, xml.parsers.expat.ExpatError) as exc:
@@ -1493,6 +1544,8 @@ def _build_batch(
         ref.source_uid: ref.target_uid for ref in result.references
         if ref.kind in {RefKind.THEOREM_DEFINITION, RefKind.ASSUMPTION_USE}
     }
+    aliases.update({fact.owner_uid: fact.target_uid for fact in result.structural_facts
+                    if fact.kind != RefKind.MODULE_EXPORT})
     modules_by_name: dict[str, list[ModuleInfo]] = {}
     for module in result.modules:
         modules_by_name.setdefault(module.name, []).append(module)
@@ -1668,12 +1721,6 @@ def _build_batch(
         if ref.kind in {RefKind.THEOREM_DEFINITION, RefKind.ASSUMPTION_USE, RefKind.PROOF_ONLY}:
             continue
         if ref.kind == RefKind.MODULE_EXPORT:
-            imported = by_uid.get(aliases.get(ref.target_uid, ref.target_uid))
-            if (
-                imported and owner and imported.module == owner.module and imported.uid != owner.uid
-                and imported.uid not in instance_members and imported.module not in nested_files
-            ):
-                add(source, target, EdgeKind.CONTAINS)
             continue
         if ref.role == "metadata" or ref.kind in {RefKind.INSTANCE_FORMAL, RefKind.INSTANCE_VALUE}:
             continue
@@ -1711,6 +1758,14 @@ def _build_batch(
         add(source, target, kind, span, ref.kind, span_kind, application, ref.occurrence)
 
     for module in result.modules:
+        owner = by_uid.get(module.uid)
+        for uid in module.export_uids:
+            imported = by_uid.get(aliases.get(uid, uid))
+            if (
+                imported and owner and imported.module == owner.module and imported.uid != owner.uid
+                and imported.uid not in instance_members and imported.module not in nested_files
+            ):
+                add(ids[owner.uid], ids[imported.uid], EdgeKind.CONTAINS)
         header = headers.get(module.uid)
         if header is None:
             graph_gaps.add(CoverageGap("unverified_declaration", ids.get(module.uid)))

@@ -27,7 +27,11 @@ uv run --locked python -m benchmarks.report .tla-mcp-state/benchmark-1 > system-
 
 Add `--coverage-audit` to collect coverage details after the first timed query session of each suite. The audit groups edges by kind, precision, target kind and source origin. It counts distinct source coordinates within each group and retains one example. These counts distinguish shared imports from repeated appearances in different contexts. The audit runs outside the cold build and warm query timers. The outer worker time and sampled process peak include the audit. Use the [coverage plan](plans/2026-12-26-semantic-coverage.md) for the baseline and controlled examples.
 
-Add `--query-coverage` with the version 3 helper to run the [query coverage checks](../benchmarks/tasks/query-coverage.json). This mode uses concise responses and explicit relationship filters for the direct dependencies in S02 and S04. It checks each timed answer against the frozen source facts and expected query status. Additional checks outside the timers cover an empty reference result, a reverse search with skipped instance bodies, five theorem selectors and three nested instance paths. The report includes response sizes in bytes of JSON serialized from the service response, excluding MCP framing. These timings reflect the selected query mode. The [query plan](plans/2026-12-26-full-context-coverage.md) describes the scope of each claim.
+Add `--query-coverage` with a version 3 or 4 helper to run the [query coverage checks](../benchmarks/tasks/query-coverage.json). This mode uses concise responses and explicit relationship filters for the direct dependencies in S02 and S04. It checks each timed answer against the frozen source facts and expected query status. Additional checks outside the timers cover an empty reference result, a reverse search with skipped instance bodies, five theorem selectors and three nested instance paths. The report includes response sizes in bytes of JSON serialized from the service response, excluding MCP framing. These timings reflect the selected query mode. The [query plan](plans/2026-12-26-full-context-coverage.md) describes the scope of each claim.
+
+Use `--profile` with a freshly compiled graph helper and a fixed heap to measure phases and count distinct imported bodies. The worker records SANY resolution, Java traversal and emission, Python decoding and conversion, binding comparison, staging and publication. Worker totals overlap. Use the wall milestones and build time for elapsed time. A helper without timing support omits the Java phase breakdown.
+
+The profile groups bodies by source declaration and content, then refines the groups by resolved imports, lexical bindings, instance paths and substitutions. It reports logical imported references, physical occurrences and SQLite page usage. Profiling reads the published index after the timed queries. With `--query-coverage` it also measures default responses separately. Compare ordinary runs for peak memory and use the profile for attribution.
 
 The manifest and each run request record the helper JAR path and SHA-256. The manifest also includes the Java source hash. The worker verifies the helper digest before indexing. The log records each completed root and the transition to publication.
 
@@ -52,6 +56,39 @@ The [navigation workload](../benchmarks/tasks/navigation.json) fixes the cases a
 The [oracle](../benchmarks/slytheros/oracle.json) fixes expected answers from the pinned source. S01 checks the full theorem excerpt. S02 checks ten direct citations and two DEF expansions separately, including exact token spans. S03 checks both reverse citations. S04 checks three cross-suite references and forbids a local binding for the imported operator. Scores use sets so repeated answers cannot inflate precision or recall. An exact match on a checked binding can coexist with partial context coverage. An empty result after filtering a partial graph cannot establish absence. Graph queries with missing or ambiguous selectors also fail the check. The run fails on unavailable roots, frontend errors, stale inputs, invalid answers or truncated pages.
 
 S05 applies each edit in a separate disposable copy. Before timing the refresh, the runner submits a SANY verification job for the original module. It checks the analysed roots against the frozen inventory closure and the previous index's recorded consumers. It checks both declarations, the historical snapshot's stale flag and the same job's evidence changing from current to stale. The runner restores the original bytes in a finally block.
+
+## Imported body sharing
+
+The final comparison used the pinned 737-root corpus, the concise query workload, three rounds and a 1 GiB JVM heap. The original index ran with eight processes. The updated index ran with six and four. All 1,800 timed answers in each comparison matched the baseline facts and coverage status. Both edits preserved historical lookups and reanalysed one and 33 roots respectively.
+
+| Configuration | Median six-suite build (s) | Build range (s) | Composition warm p95 (ms) | Highest sampled RSS (GiB) |
+| --- | ---: | ---: | ---: | ---: |
+| Original, eight workers | 718.5 | 666.5–771.4 | 399.2–646.4 | 4.98 |
+| Updated, six workers | 531.7 | 526.9–558.3 | 289.8–293.2 | 4.06 |
+| Updated, four workers | 599.5 | 599.4–604.1 | 292.7–293.6 | 3.38 |
+
+Four workers stayed within the 4 GiB limit in all runs. Six exceeded it once during composition. The 600-second guide was close to the four-worker median. Composition remained about 43 ms above the 250 ms warm query guide. The leaf and import refreshes took 9.3 and 29.2 seconds with four workers, compared with 13.8 and 30.7 seconds in the original run.
+
+The capture comparison alternated the two path checks ten times per suite and verified identical contexts and snapshots. Median composition capture fell from 548.5 to 449.8 ms under concurrent load. Communication fell from 118.4 to 97.1 ms and interaction from 27.0 to 23.1 ms. Capture includes hashing the candidate files and tools for freshness. The comparison runs experienced different host loads, so the build and query differences include the change in worker count and contention.
+
+The composition profile covered 380 roots. It counted 597,875 imported operator bodies and 5,199 distinct declarations. Checking resolved imports, lexical bindings, instance paths and substitutions left 5,199 groups on this corpus. Of the bodies, 387,907 had enough evidence for the pilot's binding checks. The pilot also requires at least eight reference sites and contiguous runs for each target.
+
+The published index held 1,412 shared bodies with 45,208 occurrences and 3,733,260 context bindings. The coverage audit counted 12,377,991 logical imported edges. Counting ordinary rows and each shared occurrence once gave 5,045,098 physical occurrences, a 59.2% reduction. The database fell from 3,117,084,672 to 2,820,173,824 bytes compared with the six-worker capture-only run.
+
+| Target kind | Logical imported edges | Physical occurrences |
+| --- | ---: | ---: |
+| Built-in | 4,957,861 | 1,792,064 |
+| Bound names | 259,601 | 259,465 |
+| Parameters | 2,514,140 | 726,248 |
+| All other targets | 4,646,389 | 2,267,321 |
+
+These counts cover imported references, citations and expansions. They exclude substitution values and bundled modules. The three named kinds account for 55.1% of the physical total. The earlier audit grouped lexical references by scope. The table uses target kinds, which can also include module parameters.
+
+The six-worker profile recorded 1,546 worker seconds in SANY resolution, 152 in Java traversal, 481 in Python decoding and 863 in conversion. Binding comparison used 117 worker seconds. Staging writes took 164 worker seconds. Publication took 66.8 seconds of elapsed time, including 54.5 seconds for copying and 6.5 seconds for index creation. Worker times overlap. This profile ran alongside the eight-worker comparison.
+
+Three paired runs on `CompositionJointRecipientActivationProof` matched all 126,328 ordered edges and all coverage gaps after remapping IDs. The version 4 stream was 178,858 bytes smaller. Timing varied across runs, with no clear reduction in conversion time. SANY resolution remained the largest phase. The pilot therefore verifies the extracted bindings before sharing.
+
+The remaining ordinary edge tables and their two adjacency indexes occupy about 504 MiB. The shared occurrence table occupies 4.6 MiB. A second encoding would need to preserve both indexed query directions and ordered results. The pilot keeps the existing encoding. Converting 64-character symbol IDs to 32-byte values would save about 64 MiB in the symbol column before index effects. Repeated resolved workspace sources account for about 136 MiB of input bytes. This estimate excludes unused candidates and external libraries. The profile leaves binary IDs and source cloning for separate evaluation.
 
 ## Project controls
 

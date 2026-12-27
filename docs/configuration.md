@@ -96,7 +96,7 @@ Completeness describes the supported source graph for the selected context. Comp
 
 ## Direct SANY graph helper
 
-With `sany_helper` or the CLI option `--sany-helper /absolute/path/to/sany-graph.jar`, the adapter invokes SANY once and reads a versioned stream of graph records from the private staging directory. The reader supports `sany-graph-1` through `sany-graph-3`. Version 2 adds operator positions and source declaration links. Version 3 records completed body scans and nested substitution sites for query coverage. Without a helper the adapter uses the XML exporter. The helper is an approved executable input. Its path and digest participate in snapshot identity. A failed helper run reports diagnostics under the configured timeout and heap limits.
+With `sany_helper` or the CLI option `--sany-helper /absolute/path/to/sany-graph.jar`, the adapter invokes SANY once and reads a versioned stream of graph records from the private staging directory. The reader supports `sany-graph-1` through `sany-graph-4`. Version 2 adds operator positions and source declaration links. Version 3 records completed body scans and nested substitution sites for query coverage. Version 4 sends theorem definitions, assumption uses and module exports as structural facts with their source spans. Without a helper the adapter uses the XML exporter. The helper is an approved executable input. Its path and digest participate in snapshot identity. A failed helper run reports diagnostics under the configured timeout and heap limits.
 
 Build the helper from the repository root using a JDK 17 or newer and the pinned tla2tools 1.7.4 JAR. This version exposes INSTANCE substitutions through a package-private field, so the helper uses the `tla2sany.semantic` package. Use a new classes directory for each build.
 
@@ -128,8 +128,9 @@ Each approved configuration has its own `index-v2-<workspace-id>.sqlite3` databa
 under the designated state directory. SQLite uses WAL, foreign keys and a schema
 version check. The database retains previous snapshots. Pass an explicit
 snapshot ID to retrieve historical data or omit it to retrieve the published head.
-Schema version 2 starts a fresh database. Run `index` to populate it. Previous
-database files stay on disk and their historical snapshots are outside the new index.
+The filename retains the v2 prefix. Opening a version 2 database upgrades its
+schema to version 3 in place and preserves existing snapshots. Version 2 readers
+reject the upgraded schema because they cannot read shared occurrences.
 
 The index reuses a context's semantic batch when its resolved input hashes,
 context identity, toolchain identity and module candidate paths match. Changes
@@ -152,6 +153,8 @@ integer symbol keys, numeric source coordinates and a per-context dictionary
 for paths, kinds, provenance and other labels. The public IDs and edge order
 are preserved when reading a graph. Statements and comments share a text table
 across snapshots. FTS5 indexes the symbol view using those shared values.
+Imported operator references can share one set of occurrences across contexts and snapshots. The index checks resolved imports, declarations, bindings and the ordered occurrences before sharing. The pilot uses fully scanned operators with at least eight reference sites and skips ambiguous or instantiated endpoints. Each context retains its own symbol mappings, ordinals and coverage evidence. Readers merge both forms in the original order. Opening an existing version 2 database adds the sharing tables and keeps historical edge rows readable.
+
 An unchanged refresh checks the cached input closures without loading the graph.
 A changed refresh loads each reused context separately to regenerate its IDs.
 

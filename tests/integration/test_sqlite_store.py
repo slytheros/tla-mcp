@@ -165,6 +165,23 @@ def test_invalid_graph_preserves_head(setup):
     assert store.read_batches(snapshot.id) == batches
 
 
+def test_legacy_edge_rows_survive_shared_body_upgrade(setup):
+    config, store, generation = setup
+    snapshot, batches = generation()
+    store.replace_snapshot(snapshot, batches)
+    with sqlite3.connect(store.path) as db:
+        db.execute("DROP TABLE body_bindings")
+        db.execute("DROP TABLE body_occurrences")
+        db.execute("DROP TABLE shared_bodies")
+        db.execute("UPDATE schema_version SET version=2")
+    reopened = SQLiteStore(config)
+    assert reopened.path == store.path
+    assert reopened.read_generation(snapshot.workspace_id) == (snapshot, batches)
+    with reopened._connect() as db:
+        assert db.execute("SELECT version FROM schema_version").fetchall() == [(3,)]
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
 def test_schema_version_checked(setup):
     config, store, _ = setup
     with sqlite3.connect(store.path) as db:

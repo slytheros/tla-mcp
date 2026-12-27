@@ -25,6 +25,7 @@ from tla_mcp.domain import ExecutionLimits
 from tla_mcp.main import WorkspaceService
 
 from .coverage import audit
+from .profile import profile_build
 from .score import BenchmarkRecord, Fact, OracleEntry, score
 from .slytheros.adapter import CORPUS, digest, manifest_digest, prepare_corpus, read_json, suite_config, validate_tools
 
@@ -252,11 +253,19 @@ def _worker(spec: dict) -> dict:
     if spec.get("retry_heap_mib"):
         service.index.oom_retry = service.index.analyzer
         service.index.analyzer = SanyAdapter(config, heap_mib=spec["java_heap_mib"])
+    profile_dir = None
+    if spec.get("profile") and not edit:
+        profile_dir = state / "profile"
+        profile_dir.mkdir()
+        service.store.profile_dir = profile_dir
+        service.index.analyzer = SanyAdapter(config, profile_dir=profile_dir)
     started = time.monotonic()
-
+    milestones = {}
     retried = []
 
     def progress(message: str, completed: int, total: int) -> None:
+        if profile_dir is not None:
+            milestones.setdefault(message.split(" ", 1)[0], time.monotonic() - started)
         if message.startswith("Retrying OOM "):
             retried.append(message.removeprefix("Retrying OOM "))
         print(f"{time.monotonic() - started:.2f}s {completed}/{total} {message}", flush=True)
@@ -301,15 +310,26 @@ def _worker(spec: dict) -> dict:
                       scores=scores,
                       query_p95_seconds=samples[math.ceil(0.95 * len(samples)) - 1])
         if spec.get("query_coverage"):
-            result["query_checks"] = _check_queries(records, service, contexts, suite.name)
+            result["query_checks"] = _check_queries(records, service, contexts, suite.name,
+                                                    probe=spec.get("probe", False))
     prepare_corpus(root, spec["revision"])
     validate_tools(manifest, jar, staged_tlaps)
+    if profile_dir is not None:
+        result["profile"] = profile_build(service.store, status.snapshot_id, profile_dir, milestones)
+        if spec["warm_queries"] and spec.get("query_coverage"):
+            defaults = [replace(case, query_coverage=False) for case in cases]
+            for case in defaults:
+                run_case(case, "default", "warmup")
+            times = sorted(run_case(defaults[i % len(defaults)], "default", str(i)).elapsed_seconds
+                           for i in range(spec["warm_queries"]))
+            result["profile"]["default_p95_seconds"] = times[math.ceil(0.95 * len(times)) - 1]
     if spec.get("coverage_audit"):
         result["coverage_audit"] = audit(service.store, status.snapshot_id)
     return _json_paths(result)
 
 
-def _check_queries(records: list[BenchmarkRecord], service: WorkspaceService, contexts: dict, suite: str) -> dict:
+def _check_queries(records: list[BenchmarkRecord], service: WorkspaceService, contexts: dict, suite: str,
+                   *, probe: bool = False) -> dict:
     """Score coverage claims separately from the frozen source facts, outside query timers."""
     oracle = read_json(QUERY_ORACLE)
     cases = {}
@@ -350,7 +370,9 @@ def _check_queries(records: list[BenchmarkRecord], service: WorkspaceService, co
                 source = (service.config.root / path).read_text().splitlines()[line - 1]
                 tokens = [source[e.span.start_column - 1:e.span.end_column - 1] for e in matches]
                 probes[target] = {"passed": tokens == [target.split("!")[-1]], "tokens": tokens}
-            for module, outer in oracle["paths"] if suite == "composition" else ():
+            # The S04 probe indexes only its own root. The nested instance
+            # checks require three other roots in a full composition run.
+            for module, outer in oracle["paths"] if suite == "composition" and not probe else ():
                 context = contexts[f"models/composition/{module}.tla"]
                 name = f"{module}!{outer}!EO!Winner"
                 matches = reader.lookup(name, context)
@@ -494,6 +516,8 @@ def _main() -> int:
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--coverage-audit", action="store_true",
                         help="Count locations and bindings after the first timed session of each suite")
+    parser.add_argument("--profile", action="store_true",
+                        help="Time graph phases and count distinct imported bodies outside the query timers")
     parser.add_argument("--query-coverage", action="store_true",
                         help="Check the concise navigation responses against the query coverage oracle")
     modes = parser.add_mutually_exclusive_group()
@@ -524,8 +548,10 @@ def _main() -> int:
     if args.composition_probe:
         args.suites = ["composition"]
     _validate_workload(args.suites)
+    if args.profile and (not args.sany_helper or args.retry_heap_mib):
+        parser.error("Profiling requires the graph helper and a fixed heap")
     if args.query_coverage and not args.sany_helper:
-        parser.error("Query coverage checks require a version 3 SANY helper")
+        parser.error("Query coverage checks require a version 3 or newer SANY helper")
     output.mkdir()
     replay = {"schema_version": 1, "corpus": asdict(manifest), "corpus_sha256": manifest_digest(manifest.inputs),
               "root": str(root), "java": str(java), "java_sha256": digest(java),
@@ -539,7 +565,7 @@ def _main() -> int:
               "workloads": {p.name: digest(p) for p in (TASKS / "navigation.json", ORACLE)},
               "run_timeout": args.run_timeout, "runs": args.runs, "suites": args.suites,
               "incremental_only": args.incremental_only, "composition_probe": args.composition_probe,
-              "coverage_audit": args.coverage_audit,
+              "coverage_audit": args.coverage_audit, "profile": args.profile,
               "query_coverage": args.query_coverage,
               "instrument": {"clock": "time.monotonic", "rss": "Linux process group /proc stat",
                              "sample_seconds": SAMPLE_SECONDS, "p95": "nearest rank"},
@@ -559,7 +585,7 @@ def _main() -> int:
     summaries = {}
     failed = False
     run_settings = {
-        **helper_settings,
+        **helper_settings, "profile": args.profile,
         "revision": revision, "root": str(root), "java": str(java), "jar": str(jar), "tlaps": str(tlaps),
         "workers": args.workers, "java_heap_mib": args.java_heap_mib, "module_timeout": args.module_timeout,
         "run_timeout": args.run_timeout, "processes": args.processes, "retry_heap_mib": args.retry_heap_mib,

@@ -458,6 +458,19 @@ class Diagnostic:
 
 
 @dataclass(frozen=True, slots=True)
+class StructuralFact:
+    owner_uid: str
+    target_uid: str
+    kind: RefKind
+    span: SourceSpan | None
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> StructuralFact:
+        return cls(data["owner_uid"], data["target_uid"], RefKind(data["kind"]),
+                   SourceSpan.from_dict(data["span"]) if data["span"] else None)
+
+
+@dataclass(frozen=True, slots=True)
 class AnalysisResult:
     """The full semantic bundle for one spec export."""
 
@@ -474,6 +487,7 @@ class AnalysisResult:
     scanned_owners: tuple[str, ...] | None = None
     dropped_uses: tuple[tuple[str, str, RefKind], ...] = ()
     instance_wrappers: dict[str, tuple[SourceSpan, ...]] = field(default_factory=dict)
+    structural_facts: tuple[StructuralFact, ...] = ()
 
     def __post_init__(self) -> None:
         if self.stats is None:
@@ -494,6 +508,7 @@ class AnalysisResult:
             stats=dict(d.get("stats") or {}),
             scanned_owners=tuple(d["scanned_owners"]) if d.get("scanned_owners") is not None else None,
             dropped_uses=tuple((owner, target, RefKind(kind)) for owner, target, kind in d.get("dropped_uses", ())),
+            structural_facts=tuple(StructuralFact.from_dict(f) for f in d.get("structural_facts", ())),
             instance_wrappers={uid: tuple(SourceSpan.from_dict(site) for site in sites)
                                for uid, sites in d.get("instance_wrappers", {}).items()},
         )

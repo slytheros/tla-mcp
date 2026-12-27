@@ -6,14 +6,17 @@ import json
 import re
 import sqlite3
 import tempfile
+import time
 import zlib
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import fields
 from functools import partial
+from heapq import merge
 from pathlib import Path
 from typing import Self
 
+from tla_mcp.adapters.bindings import SharedBody, shared_bodies
 from tla_mcp.config import contained_path, validate_config
 from tla_mcp.domain import (
     AnalysisBatch,
@@ -36,7 +39,9 @@ from tla_mcp.domain import (
 from tla_mcp.index import CacheEntry, publication_rank
 from tla_mcp.workspace import capture_workspace, discover, workspace_identity
 
-_SCHEMA_VERSION = 2
+# Keep the existing file so upgrading a workspace preserves its history.
+_FILE_VERSION = 2
+_SCHEMA_VERSION = 3
 _EDGE_INDEXES = {"edges_source": "source_key", "edges_target": "target_key"}
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS snapshots (
@@ -138,6 +143,39 @@ CREATE TABLE IF NOT EXISTS edge_sites (
     PRIMARY KEY (context_key, ordinal),
     FOREIGN KEY (context_key, ordinal) REFERENCES edges(context_key, ordinal) ON DELETE CASCADE
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS shared_bodies (
+    body_key INTEGER PRIMARY KEY,
+    fingerprint TEXT NOT NULL UNIQUE
+);
+CREATE TABLE IF NOT EXISTS body_occurrences (
+    body_key INTEGER NOT NULL REFERENCES shared_bodies ON DELETE CASCADE,
+    slot INTEGER NOT NULL,
+    position INTEGER NOT NULL,
+    detail TEXT,
+    span_kind TEXT,
+    path TEXT NOT NULL,
+    start_line INTEGER NOT NULL,
+    start_column INTEGER NOT NULL,
+    end_line INTEGER NOT NULL,
+    end_column INTEGER NOT NULL,
+    occurrence INTEGER,
+    app_start_line INTEGER,
+    app_start_column INTEGER,
+    app_end_line INTEGER,
+    app_end_column INTEGER,
+    PRIMARY KEY (body_key, slot, position)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS body_bindings (
+    context_key INTEGER NOT NULL REFERENCES contexts ON DELETE CASCADE,
+    source_key INTEGER NOT NULL,
+    target_key INTEGER NOT NULL,
+    body_key INTEGER NOT NULL REFERENCES shared_bodies,
+    slot INTEGER NOT NULL,
+    first_ordinal INTEGER NOT NULL,
+    PRIMARY KEY (context_key, first_ordinal),
+    FOREIGN KEY (context_key, source_key) REFERENCES symbols(context_key, symbol_key),
+    FOREIGN KEY (context_key, target_key) REFERENCES symbols(context_key, symbol_key)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS instances (
     context_key INTEGER NOT NULL REFERENCES contexts ON DELETE CASCADE,
     ordinal INTEGER NOT NULL,
@@ -152,6 +190,9 @@ CREATE TABLE IF NOT EXISTS diagnostics (
 ) WITHOUT ROWID;
 """
 _SEARCH_SCHEMA = """
+CREATE INDEX IF NOT EXISTS bindings_source ON body_bindings(context_key, source_key);
+CREATE INDEX IF NOT EXISTS bindings_target ON body_bindings(context_key, target_key);
+CREATE INDEX IF NOT EXISTS bindings_body ON body_bindings(body_key);
 CREATE INDEX IF NOT EXISTS contexts_root ON contexts(snapshot_id, root_module);
 CREATE INDEX IF NOT EXISTS symbols_name ON symbols(context_key, name);
 CREATE INDEX IF NOT EXISTS symbols_qualified ON symbols(context_key, qualified_name);
@@ -211,7 +252,39 @@ def _graph_gaps(db: sqlite3.Connection, key: int) -> tuple[CoverageGap, ...] | N
     return tuple(CoverageGap.from_dict(gap) for gap in json.loads(row[0])) if row else None
 
 
-def _write_edges(db: sqlite3.Connection, context_key: int, ids: dict[str, int], edges: tuple[Edge, ...]) -> None:
+def _write_bodies(db: sqlite3.Connection, context_key: int, ids: dict[str, int],
+                  bodies: tuple[SharedBody, ...]) -> set[int]:
+    shared = set()
+    for body in bodies:
+        cursor = db.execute("INSERT OR IGNORE INTO shared_bodies(fingerprint) VALUES (?)", (body.key,))
+        key = cursor.lastrowid if cursor.rowcount else db.execute(
+            "SELECT body_key FROM shared_bodies WHERE fingerprint=?", (body.key,)
+        ).fetchone()[0]
+        db.executemany("INSERT INTO body_bindings VALUES (?,?,?,?,?,?)", (
+            (context_key, ids[body.owner], ids[target], key, slot, first)
+            for slot, (target, first, _) in enumerate(body.groups)
+        ))
+        for slot, (_, first, edges) in enumerate(body.groups):
+            shared.update(range(first, first + len(edges)))
+            if cursor.rowcount:
+                db.executemany("INSERT INTO body_occurrences VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                               (_occurrence_row(key, slot, pos, edge) for pos, edge in enumerate(edges)))
+    return shared
+
+
+def _occurrence_row(key: int, slot: int, position: int, edge: Edge) -> tuple:
+    span = edge.span
+    app = edge.application_span
+    if not span or (app and app.path != span.path):
+        raise ValueError("Application and token must share a source file")
+    coords = (app.start_line, app.start_column, app.end_line, app.end_column) if app else (None,) * 4
+    return (key, slot, position, edge.detail, edge.span_kind, span.path, span.start_line,
+            span.start_column, span.end_line, span.end_column, edge.occurrence, *coords)
+
+
+def _write_edges(db: sqlite3.Connection, context_key: int, ids: dict[str, int], edges: tuple[Edge, ...],
+                 bodies: tuple[SharedBody, ...]) -> None:
+    shared = _write_bodies(db, context_key, ids, bodies)
     # The dictionary belongs to this context, so stage keys survive publication unchanged.
     terms: dict[str, int] = {}
 
@@ -220,6 +293,8 @@ def _write_edges(db: sqlite3.Connection, context_key: int, ids: dict[str, int], 
 
     def rows():
         for ordinal, edge in enumerate(edges):
+            if ordinal in shared:
+                continue
             span = edge.span
             location = (None, None, None, None, None)
             if span is not None:
@@ -231,6 +306,8 @@ def _write_edges(db: sqlite3.Connection, context_key: int, ids: dict[str, int], 
 
     def sites():
         for ordinal, edge in enumerate(edges):
+            if ordinal in shared:
+                continue
             span = edge.application_span
             if span and (not edge.span or span.path != edge.span.path):
                 raise ValueError("Application and token must share a source file")
@@ -257,7 +334,7 @@ def _read_edges(db: sqlite3.Connection, context_key: int, terms: dict[int, str],
         params += (context_key, symbol_id)
     index = f"INDEXED BY edges_{endpoint}" if endpoint else ""
     rows = db.execute(f"""
-        SELECT source.id, target.id, e.kind, e.provenance, e.detail, e.span_kind, e.path,
+        SELECT e.ordinal, source.id, target.id, e.kind, e.provenance, e.detail, e.span_kind, e.path,
                e.start_line, e.start_column, e.end_line, e.end_column,
                site.occurrence, site.start_line, site.start_column, site.end_line, site.end_column
         FROM edges e {index}
@@ -265,12 +342,34 @@ def _read_edges(db: sqlite3.Connection, context_key: int, terms: dict[int, str],
         JOIN symbols source ON source.symbol_key=e.source_key
         JOIN symbols target ON target.symbol_key=e.target_key
         WHERE e.context_key=? {where} ORDER BY e.ordinal""", params)
-    for src, dst, kind, provenance, detail, span_kind, path, lb, cb, le, ce, occurrence, al, ac, bl, bc in rows:
-        span = SourceSpan(terms[path], lb, cb, le, ce) if path is not None else None
-        yield Edge(src, dst, EdgeKind(terms[kind]), Provenance(terms[provenance]), span,
-                   terms[detail] if detail is not None else None,
-                   terms[span_kind] if span_kind is not None else None,
-                   SourceSpan(terms[path], al, ac, bl, bc) if al is not None else None, occurrence)
+    shared_index = f"INDEXED BY bindings_{endpoint}" if endpoint else ""
+    shared = db.execute(f"""
+        SELECT e.first_ordinal + o.position, source.id, target.id, o.detail, o.span_kind, o.path,
+               o.start_line, o.start_column, o.end_line, o.end_column, o.occurrence,
+               o.app_start_line, o.app_start_column, o.app_end_line, o.app_end_column
+        FROM body_bindings e {shared_index}
+        JOIN body_occurrences o USING(body_key,slot)
+        JOIN symbols source ON source.symbol_key=e.source_key
+        JOIN symbols target ON target.symbol_key=e.target_key
+        WHERE e.context_key=? {where} ORDER BY e.first_ordinal, o.position""", params)
+
+    def ordinary():
+        for ordinal, src, dst, kind, provenance, detail, precision, path, *coords in rows:
+            yield ordinal, src, dst, EdgeKind(terms[kind]), Provenance(terms[provenance]), (
+                terms[detail] if detail is not None else None), (
+                terms[precision] if precision is not None else None), (
+                terms[path] if path is not None else None), *coords
+
+    def imported():
+        for ordinal, src, dst, *data in shared:
+            yield ordinal, src, dst, EdgeKind.REFERENCES, Provenance.RESOLVED, *data
+
+    for _, src, dst, kind, provenance, detail, precision, path, lb, cb, le, ce, occurrence, al, ac, bl, bc in merge(
+        ordinary(), imported(), key=lambda row: row[0]
+    ):
+        span = SourceSpan(path, lb, cb, le, ce) if path is not None else None
+        yield Edge(src, dst, kind, provenance, span, detail, precision,
+                   SourceSpan(path, al, ac, bl, bc) if al is not None else None, occurrence)
 
 
 class SQLiteStore:
@@ -278,10 +377,11 @@ class SQLiteStore:
 
     def __init__(self, workspace: WorkspaceConfig):
         config = validate_config(workspace)
+        self.profile_dir: Path | None = None
         self.config = config
         self.workspace_id, self.config_digest = workspace_identity(config)
         self.state_dir = config.state_dir
-        self.path = self.state_dir / f"index-v{_SCHEMA_VERSION}-{self.workspace_id}.sqlite3"
+        self.path = self.state_dir / f"index-v{_FILE_VERSION}-{self.workspace_id}.sqlite3"
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self._initialize()
 
@@ -303,9 +403,12 @@ class SQLiteStore:
                 db.execute("BEGIN IMMEDIATE")
                 db.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY)")
                 versions = db.execute("SELECT version FROM schema_version").fetchall()
-                if versions and versions != [(_SCHEMA_VERSION,)]:
+                if versions and versions not in ([(2,)], [(_SCHEMA_VERSION,)]):
                     raise ValueError(f"Unsupported index schema version: {versions}")
-                if not versions:
+                # A v2 reader would silently omit shared edges. Mark the upgrade
+                # in the same transaction that installs the new tables.
+                if versions != [(_SCHEMA_VERSION,)]:
+                    db.execute("DELETE FROM schema_version")
                     db.execute("INSERT INTO schema_version VALUES (?)", (_SCHEMA_VERSION,))
                 _create_tables(db, _SCHEMA)
                 _create_tables(db, _GRAPH_SCHEMA)
@@ -461,7 +564,8 @@ class SQLiteStore:
             publication.publish(validate=validate)
 
     @staticmethod
-    def _insert_batch(db: sqlite3.Connection, batch: AnalysisBatch, context: ResolutionContext) -> None:
+    def _insert_batch(db: sqlite3.Connection, batch: AnalysisBatch, context: ResolutionContext,
+                      bodies: tuple[SharedBody, ...]) -> None:
         metadata = {"input_digests": batch.input_digests, "proofs": batch.proofs}
         cursor = db.execute(
             """INSERT INTO contexts(snapshot_id,context_id,root_module,library_paths,completeness,batch)
@@ -493,10 +597,33 @@ class SQLiteStore:
              text_keys.get(s.statement), text_keys.get(s.comments), _symbol_payload(s))
             for s in batch.symbols
         ))
-        _write_edges(db, key, ids, batch.edges)
+        _write_edges(db, key, ids, batch.edges, bodies)
 
 
-def _publish_rows(db: sqlite3.Connection, snapshot_id: str, winners: set[str], *, replacing: bool) -> None:
+def _publish_bodies(db: sqlite3.Connection, context_offset: int, symbol_offset: int) -> None:
+    # Only winning contexts can add bindings. Keep the body itself if an
+    # earlier snapshot already owns it, even when that snapshot is no longer head.
+    db.execute("""CREATE TEMP TABLE body_map AS
+                  SELECT DISTINCT b.body_key AS old_key, b.fingerprint, m.body_key AS existing
+                  FROM stage.body_bindings JOIN winners USING(context_key)
+                  JOIN stage.shared_bodies b USING(body_key)
+                  LEFT JOIN main.shared_bodies m ON m.fingerprint=b.fingerprint""")
+    db.execute("CREATE UNIQUE INDEX body_map_key ON body_map(old_key)")
+    db.execute("INSERT INTO shared_bodies(fingerprint) SELECT fingerprint FROM body_map WHERE existing IS NULL")
+    db.execute("""INSERT INTO body_occurrences
+                  SELECT m.body_key, o.slot, o.position, o.detail, o.span_kind, o.path, o.start_line,
+                         o.start_column, o.end_line, o.end_column, o.occurrence,
+                         o.app_start_line, o.app_start_column, o.app_end_line, o.app_end_column
+                  FROM body_map b JOIN main.shared_bodies m USING(fingerprint)
+                  JOIN stage.body_occurrences o ON o.body_key=b.old_key WHERE b.existing IS NULL""")
+    db.execute("""INSERT INTO body_bindings
+                  SELECT context_key+?,source_key+?,target_key+?,m.body_key,slot,first_ordinal
+                  FROM stage.body_bindings e JOIN winners USING(context_key)
+                  JOIN body_map b ON b.old_key=e.body_key JOIN main.shared_bodies m USING(fingerprint)""",
+               (context_offset, symbol_offset, symbol_offset))
+
+
+def _publish_rows(db: sqlite3.Connection, snapshot_id: str, winners: set[str], *, replacing: bool) -> float:
     """Copy winning contexts using integer offsets for their private staging keys."""
     db.execute("CREATE TEMP TABLE winners(context_key INTEGER PRIMARY KEY, context_id TEXT UNIQUE)")
     db.executemany("INSERT INTO winners SELECT context_key, context_id FROM stage.contexts WHERE context_id=?",
@@ -536,6 +663,7 @@ def _publish_rows(db: sqlite3.Connection, snapshot_id: str, winners: set[str], *
     db.execute("""INSERT INTO symbol_fts(rowid,name,statement,comments)
                   SELECT symbol_key,name,statement,comments FROM symbol_data WHERE symbol_key>?""", (symbol_offset,))
 
+    _publish_bodies(db, context_offset, symbol_offset)
     bulk = (db.execute("SELECT 1 FROM edges LIMIT 1").fetchone() is None
             and db.execute("SELECT 1 FROM stage.edges LIMIT 1").fetchone() is not None)
     if bulk:
@@ -548,17 +676,23 @@ def _publish_rows(db: sqlite3.Connection, snapshot_id: str, winners: set[str], *
     db.execute("""INSERT INTO edge_sites
                   SELECT context_key+?,ordinal,occurrence,start_line,start_column,end_line,end_column
                   FROM stage.edge_sites JOIN winners USING(context_key)""", (context_offset,))
+    indexing = time.monotonic()
     if bulk:
         _create_edge_indexes(db)
+    index_seconds = time.monotonic() - indexing
     if replacing:
+        db.execute("DELETE FROM shared_bodies WHERE body_key NOT IN (SELECT body_key FROM body_bindings)")
         # A retry may replace the last reference to a text. Historical snapshots
         # and contexts that won the coverage comparison still own their text.
         db.execute("""DELETE FROM texts WHERE text_key NOT IN (
                       SELECT statement_key FROM symbols WHERE statement_key IS NOT NULL
                       UNION SELECT comments_key FROM symbols WHERE comments_key IS NOT NULL)""")
+    return index_seconds
 
 
-def _stage(path: Path, snapshot: Snapshot, contexts: dict, context: ResolutionContext, batch: AnalysisBatch) -> None:
+def _stage(path: Path, snapshot: Snapshot, contexts: dict, context: ResolutionContext, batch: AnalysisBatch,
+           *, profile_dir: Path | None = None) -> None:
+    started = time.monotonic()
     if context != contexts.get(context.id) or batch.context_id != context.id or batch.snapshot_id != snapshot.id:
         raise ValueError("Analyzer returned a batch for a different context or snapshot")
     if any(diagnostic.code == "snapshot_mismatch" for diagnostic in batch.diagnostics):
@@ -584,6 +718,10 @@ def _stage(path: Path, snapshot: Snapshot, contexts: dict, context: ResolutionCo
     if any(endpoint is not None and endpoint not in ids for gap in batch.graph_gaps or ()
            for endpoint in (gap.owner_id, gap.target_id)):
         raise ValueError("Coverage evidence has a missing endpoint")
+    # Compute binding evidence outside the serial staging write lock.
+    matching = time.monotonic()
+    bodies = tuple(shared_bodies(batch, context.root_module, snapshot.toolchain_digest))
+    waiting = time.monotonic()
     # Each worker has its own connection. A failed write aborts the entire private publication.
     with closing(sqlite3.connect(path, timeout=300)) as db:
         # The stage has no snapshots table. The main transaction validates all foreign keys.
@@ -593,8 +731,17 @@ def _stage(path: Path, snapshot: Snapshot, contexts: dict, context: ResolutionCo
         db.execute("BEGIN IMMEDIATE")
         if db.execute("SELECT 1 FROM contexts WHERE context_id=?", (context.id,)).fetchone():
             raise ValueError("Duplicate context batches")
-        SQLiteStore._insert_batch(db, batch, context)
+        acquired = time.monotonic()
+        SQLiteStore._insert_batch(db, batch, context, bodies)
         db.commit()
+    if profile_dir is not None:
+        (profile_dir / f"{context.id}.stage").write_text(_encode({
+            "stage_validation": matching - started,
+            "binding_comparison": waiting - matching,
+            "stage_wait": acquired - waiting,
+            "shared_operators": len(bodies),
+            "stage_write": time.monotonic() - acquired,
+        }))
 
 
 class SnapshotPublication:
@@ -611,7 +758,7 @@ class SnapshotPublication:
         with closing(sqlite3.connect(self.path)) as db:
             db.execute("PRAGMA journal_mode=OFF")
             _create_tables(db, _GRAPH_SCHEMA)
-        self.stage = partial(_stage, self.path, snapshot, self.contexts)
+        self.stage = partial(_stage, self.path, snapshot, self.contexts, profile_dir=store.profile_dir)
 
     def __enter__(self) -> Self:
         return self
@@ -623,6 +770,7 @@ class SnapshotPublication:
         self._directory.cleanup()
 
     def publish(self, *, validate: Callable[[], None] | None = None) -> None:
+        started = time.monotonic()
         snapshot = self.snapshot
         with self.store._connect() as db:
             db.execute("ATTACH DATABASE ? AS stage", (str(self.path),))
@@ -652,15 +800,29 @@ class SnapshotPublication:
                 )
                 db.executemany("INSERT OR IGNORE INTO files VALUES (?, ?, ?)",
                                ((snapshot.id, path, digest) for path, digest in snapshot.source_digests))
+                copying = time.monotonic()
+                index_seconds = 0.0
                 if winners:
-                    _publish_rows(db, snapshot.id, winners, replacing=bool(existing))
+                    index_seconds = _publish_rows(db, snapshot.id, winners, replacing=bool(existing))
+                validating = time.monotonic()
                 if validate is not None:
                     validate()
                 self.store._publish_head(db, snapshot)
+                committing = time.monotonic()
                 db.commit()
             except BaseException:
                 db.rollback()
                 raise
+
+        if self.store.profile_dir is not None:
+            (self.store.profile_dir / "publication").write_text(_encode({
+                "publication": time.monotonic() - started,
+                "prepare": copying - started,
+                "copy": validating - copying - index_seconds,
+                "index": index_seconds,
+                "validation": committing - validating,
+                "commit": time.monotonic() - committing,
+            }))
 
 
 class SQLiteQueryReader:
