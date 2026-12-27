@@ -6,13 +6,16 @@ from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, replace
 from multiprocessing import get_context
+from pathlib import Path
 from typing import Protocol, runtime_checkable
 
-from tla_mcp.config import validate_config
+from tla_mcp.config import contained_path, validate_config
 from tla_mcp.domain import (
     AnalysisBatch,
     Completeness,
+    Diagnostic,
     ResolutionContext,
+    Severity,
     Snapshot,
     SymbolKind,
     WorkspaceConfig,
@@ -20,10 +23,16 @@ from tla_mcp.domain import (
     edge_sort_key,
     semantic_identity,
 )
-from tla_mcp.workspace import capture_workspace
+from tla_mcp.workspace import capture_workspace, import_names
 
 # Message, completed modules and total modules (zero during setup).
 ProgressCallback = Callable[[str, int, int], None]
+# Pending placeholders must lose to every real analysis, including legacy version zero.
+PENDING_VERSION = -1
+
+
+class SourceChanged(ValueError):
+    """The captured sources changed before the staged graph could be published."""
 
 
 class SemanticAnalyzer(Protocol):
@@ -46,12 +55,13 @@ class CacheEntry:
     completeness: Completeness
     input_digests: tuple[tuple[str, str], ...]
     analysis_version: int = 0
+    root_module: str = ""
 
 
 class IndexStore(Protocol):
     def open_snapshot(self, workspace_id: str, snapshot_id: str | None = None) -> Snapshot: ...
 
-    def read_cache(self, workspace_id: str) -> tuple[Snapshot, dict[str, CacheEntry]]: ...
+    def read_cache(self, workspace_id: str, snapshot_id: str | None = None) -> tuple[Snapshot, dict[str, CacheEntry]]: ...
 
     def read_batch(self, snapshot_id: str, context_id: str) -> AnalysisBatch: ...
 
@@ -97,29 +107,68 @@ def publication_rank(completeness: Completeness, version: int) -> tuple[int, int
     return precedence[completeness], version
 
 
-def _candidate_paths(config: WorkspaceConfig, context: ResolutionContext, snapshot: Snapshot) -> set[str]:
-    """Inventory potential first-match modules, including additions that shadow bundled modules."""
-    directories = set()
-    for library in context.ordered_library_paths:
-        if library.is_relative_to(config.root):
-            directories.add(library.relative_to(config.root).as_posix())
-        else:
-            directories.add(f"library://{config.module_search_paths.index(library)}")
-    return {
-        path for path, _ in snapshot.source_digests
-        if path.endswith(".tla") and (path.rpartition("/")[0] or ".") in directories
-    }
+class InputChanges:
+    """Compare the captures once and apply the same checks to every context."""
+
+    def __init__(self, config: WorkspaceConfig, previous: Snapshot, current: Snapshot):
+        self.config = config
+        self.toolchain_changed = previous.toolchain_digest != current.toolchain_digest
+        self.manifest = dict(current.source_digests)
+        old_paths = {path for path, _ in previous.source_digests}
+        self.candidates: dict[str, set[str]] = {}
+        for path in old_paths ^ self.manifest.keys():
+            if path.endswith(".tla"):
+                directory = path.rpartition("/")[0] or "."
+                self.candidates.setdefault(directory, set()).add(path)
+
+    def affected(self, context: ResolutionContext, batch: CacheEntry) -> set[str]:
+        if self.toolchain_changed or not batch.input_digests:
+            return {context.root_module}
+        changed = {path for path, digest in batch.input_digests if self.manifest.get(path) != digest}
+        # An added candidate may shadow a previous import, including a bundled module.
+        for library in context.ordered_library_paths:
+            if library.is_relative_to(self.config.root):
+                directory = library.relative_to(self.config.root).as_posix()
+            else:
+                directory = f"library://{self.config.module_search_paths.index(library)}"
+            changed.update(self.candidates.get(directory, ()))
+        return changed
 
 
-def _can_reuse(
-    config: WorkspaceConfig, context: ResolutionContext, old: Snapshot, new: Snapshot, batch: CacheEntry,
-) -> bool:
-    if batch.completeness == Completeness.UNAVAILABLE or old.toolchain_digest != new.toolchain_digest:
-        return False
-    manifest = dict(new.source_digests)
-    if not batch.input_digests or any(manifest.get(path) != digest for path, digest in batch.input_digests):
-        return False
-    return _candidate_paths(config, context, old) == _candidate_paths(config, context, new)
+def _targets(
+    config: WorkspaceConfig, module: str, pending: list[ResolutionContext], cache: dict[str, CacheEntry],
+    snapshot: Snapshot,
+) -> set[str]:
+    """Include known dependents and conservatively detect newly introduced imports.
+
+    The old closure cannot contain a new EXTENDS or INSTANCE. A reference to a
+    changed module name can overselect work, but only SANY establishes bindings.
+    """
+    roots = {context.root_module for context in pending}
+    manifest = dict(snapshot.source_digests)
+    inputs = {}
+    changed = {}
+    names = {}
+    for context in pending:
+        path = context.root_module
+        entry = cache.get(context.id)
+        closure = entry.input_digests if entry else ()
+        inputs[path] = {name for name, _ in closure}
+        changed[path] = {name for name, digest in closure if manifest.get(name) != digest}
+        source = contained_path(config.root / path, config.root)
+        names[path] = import_names(source.read_text(encoding="utf-8", errors="replace"))
+    selected = {module}
+    while True:
+        # Follow changed dependencies in either direction, including new callers.
+        selected_names = {Path(path).stem for path in selected}
+        imports = set().union(*(inputs[path] for path in selected & roots))
+        imported_names = set().union(*(names[path] for path in selected & roots))
+        changed_imports = set().union(*(changed[path] for path in selected & roots))
+        related = {path for path in roots if path in imports or Path(path).stem in imported_names
+                   or inputs[path] & selected or names[path] & selected_names or changed[path] & changed_imports}
+        if related <= selected:
+            return selected
+        selected.update(related)
 
 
 def _rebase(batch: AnalysisBatch, snapshot: Snapshot) -> AnalysisBatch:
@@ -192,7 +241,8 @@ class SemanticIndex:
         self.processes = processes
         self.oom_retry = oom_retry
 
-    def refresh(self, workspace: WorkspaceConfig, *, progress: ProgressCallback | None = None) -> Snapshot:
+    def refresh(self, workspace: WorkspaceConfig, *, progress: ProgressCallback | None = None,
+                module: str | None = None, preserve_on_failure: bool = False) -> Snapshot:
         config = validate_config(workspace)
         if progress is not None:
             progress("Discovering and capturing inputs", 0, 0)
@@ -210,15 +260,25 @@ class SemanticIndex:
         reused: list[ResolutionContext] = []
         pending: list[ResolutionContext] = []
         version = getattr(self.analyzer, "analysis_version", None)
+        changes = InputChanges(config, previous, snapshot) if previous else None
         for context in contexts:
             cached = previous_batches.get(context.id)
-            if (previous and cached and (version is None or cached.analysis_version == version)
-                    and _can_reuse(config, context, previous, snapshot, cached)):
+            if (changes and cached and cached.completeness != Completeness.UNAVAILABLE
+                    and (version is None or cached.analysis_version == version)
+                    and not changes.affected(context, cached)):
                 if progress is not None:
                     progress(f"Reusing {context.root_module}", len(reused), total)
                 reused.append(context)
             else:
                 pending.append(context)
+
+        deferred = []
+        if module is not None:
+            if module not in {context.root_module for context in contexts}:
+                raise ValueError(f"Unknown workspace module: {module}")
+            selected = _targets(config, module, pending, previous_batches, snapshot)
+            deferred = [context for context in pending if context.root_module not in selected]
+            pending = [context for context in pending if context.root_module in selected]
 
         if not pending and previous and previous.id == snapshot.id:
             # Nothing changed: revalidate and advance the head without republishing data.
@@ -237,6 +297,23 @@ class SemanticIndex:
                     publication.stage(context, _rebase(batch, snapshot))
                     del batch
 
+            for context in deferred:
+                publication.stage(context, AnalysisBatch(
+                    context.id, snapshot.id, analysis_version=PENDING_VERSION,
+                    diagnostics=(Diagnostic("refresh_pending", Severity.INFO,
+                                            f"Analysis pending for {context.root_module}"),),
+                ))
+
+            def stage_checked(context: ResolutionContext, batch: AnalysisBatch) -> None:
+                if any(d.code == "snapshot_mismatch" for d in batch.diagnostics):
+                    raise SourceChanged("Source snapshot changed during analysis")
+                if batch.completeness == Completeness.UNAVAILABLE:
+                    detail = batch.diagnostics[0].message if batch.diagnostics else "Analysis unavailable"
+                    raise ValueError(f"{context.root_module}: {detail}")
+                publication.stage(context, batch)
+
+            stage = stage_checked if preserve_on_failure else publication.stage
+
             def default_analyse(context: ResolutionContext) -> AnalysisBatch:
                 return self.analyzer.analyse(context, snapshot)
 
@@ -252,7 +329,7 @@ class SemanticIndex:
                 for context in pending:
                     if progress is not None:
                         progress(f"Analysing {context.root_module}", completed, total)
-                    if _analyse_and_stage(base_analyse, publication.stage, context, self.oom_retry is not None):
+                    if _analyse_and_stage(base_analyse, stage, context, self.oom_retry is not None):
                         completed += 1
                     else:
                         retry.append(context)
@@ -266,7 +343,7 @@ class SemanticIndex:
                 try:
                     if progress is not None:
                         progress(f"Analysing with {workers} workers", completed, total)
-                    futures = {executor.submit(_analyse_and_stage, base_analyse, publication.stage, context,
+                    futures = {executor.submit(_analyse_and_stage, base_analyse, stage, context,
                                                self.oom_retry is not None): context for context in pending}
                     for future in as_completed(futures):
                         context = futures[future]
@@ -285,7 +362,7 @@ class SemanticIndex:
                 for context in sorted(retry, key=lambda item: item.root_module):
                     if progress is not None:
                         progress(f"Retrying OOM {context.root_module}", completed, total)
-                    publication.stage(context, self.oom_retry.analyse(context, snapshot))
+                    stage(context, self.oom_retry.analyse(context, snapshot))
                     completed += 1
                     if progress is not None:
                         progress(f"Analysed {context.root_module}", completed, total)

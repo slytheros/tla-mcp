@@ -14,6 +14,10 @@ def test_unindexed_status_and_disabled_refresh(tmp_path):
     assert status.snapshot_id is None
     assert status.current_snapshot_id
     assert status.completeness == 'unavailable'
+    missing = service.search_symbols('X', concise=True)
+    assert missing.absence == 'unknown' and missing.refresh_state == 'disabled'
+    assert missing.module_freshness[0]['path'] == 'Tiny.tla'
+    assert missing.module_freshness[0]['status'] == 'unindexed'
     refreshed = service.refresh_index()
     assert refreshed.snapshot_id == status.current_snapshot_id
     assert refreshed.completeness == 'unavailable'

@@ -749,3 +749,5 @@ class QueryPage[T]:
     schema_version: int = SCHEMA_VERSION
     coverage_details: dict[str, CoverageDetails] = field(default_factory=dict)
     query_coverage: QueryCoverage | None = None
+    previous_snapshots: dict[str, str] = field(default_factory=dict)
+    pending_contexts: tuple[str, ...] = ()

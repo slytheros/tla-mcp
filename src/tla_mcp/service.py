@@ -16,6 +16,7 @@ from tla_mcp.domain import (
     DiagnosticCode,
     QueryCoverage,
     QueryPage,
+    ResolutionContext,
     Severity,
     Snapshot,
     Symbol,
@@ -23,12 +24,18 @@ from tla_mcp.domain import (
     WorkspaceConfig,
     combined_coverage,
 )
-from tla_mcp.index import ProgressCallback, SemanticIndex
+from tla_mcp.index import InputChanges, ProgressCallback, SemanticIndex
 from tla_mcp.job_service import CANCEL_TIMEOUT, JobService
 from tla_mcp.proof_context import LemmaCandidate, ProofContextItem, ProofQueries
-from tla_mcp.queries import SemanticQueries
+from tla_mcp.queries import SemanticQueries, _bound
+from tla_mcp.refresh import RefreshQueue
 from tla_mcp.verification_policy import JobStatus, VerificationRequest
 from tla_mcp.workspace import capture_workspace
+
+
+def _unindexed(modules: list[tuple[str, str]] | tuple[tuple[str, str], ...]) -> list[dict[str, Any]]:
+    return [{"context_id": key, "path": path, "status": "unindexed", "changed_inputs": [], "snapshot_id": None}
+            for key, path in modules]
 
 
 def _symbol(symbol: Symbol) -> dict[str, Any]:
@@ -65,6 +72,9 @@ class Response:
     schema_version: int = SCHEMA_VERSION
     coverage_details: dict[str, CoverageDetails] = field(default_factory=dict)
     query_coverage: QueryCoverage | None = None
+    module_freshness: list[dict[str, Any]] = field(default_factory=list)
+    absence: str | None = None
+    refresh_state: str | None = None
 
 
 @dataclass(frozen=True)
@@ -73,6 +83,7 @@ class _CurrentInputs:
     modules: tuple[tuple[str, str], ...] = ()
     diagnostic: Diagnostic | None = None
     snapshot: Snapshot | None = None
+    contexts: tuple[ResolutionContext, ...] = ()
 
 
 class WorkspaceOperations:
@@ -88,6 +99,16 @@ class WorkspaceOperations:
         self.proofs = ProofQueries(store)
         self._jobs = jobs
         self._cancel_capture = Lock()
+        self._refresh_queue: RefreshQueue | None = None
+
+    def enable_background_refresh(self) -> None:
+        if self.config.execution_limits.enabled and self._refresh_queue is None:
+            self._refresh_queue = RefreshQueue(self.index, self.config, self._check_config)
+
+    def close(self) -> None:
+        if self._refresh_queue:
+            self._refresh_queue.close()
+            self._refresh_queue = None
 
     @cached_property
     def jobs(self) -> JobService:
@@ -183,15 +204,27 @@ class WorkspaceOperations:
         try:
             self._check_config()
             contexts, snapshot = capture_workspace(self.config)
-            return _CurrentInputs(snapshot.id, tuple((c.id, c.root_module) for c in contexts), snapshot=snapshot)
+            return _CurrentInputs(snapshot.id, tuple((c.id, c.root_module) for c in contexts),
+                                  snapshot=snapshot, contexts=contexts)
         except (ValueError, OSError) as exc:
             return _CurrentInputs(None, diagnostic=Diagnostic('freshness_unavailable', Severity.WARNING, str(exc)))
 
-    def _response(self, current: _CurrentInputs, page: QueryPage, *, concise: bool = False) -> Response:
+    def _response(self, current: _CurrentInputs, page: QueryPage, *, concise: bool = False,
+                  pinned: bool = False, context_id: str | None = None) -> Response:
         stale = page.snapshot_id != current.snapshot_id if current.snapshot_id is not None else None
         diagnostics = list(page.diagnostics)
         query = page.query_coverage
-        if query and stale is not False:
+        freshness = []
+        if page.context_ids or query:
+            freshness = self._freshness(current, page, pinned, context_id)
+            if not pinned and current.snapshot is not None:
+                stale = any(m["status"] in ("stale", "unindexed", "pending") for m in freshness)
+                if not stale and any(m["status"] == "unavailable" for m in freshness):
+                    stale = None
+            if query and any(m["status"] != "current" for m in freshness):
+                reasons = {m["status"] for m in freshness if m["status"] != "current"}
+                query = replace(query, status="unknown", reasons=tuple(sorted(set(query.reasons) | reasons)))
+        if query and stale is not False and not pinned:
             reason = 'stale_snapshot' if stale else 'freshness_unavailable'
             query = replace(query, status='unknown', reasons=(*query.reasons, reason))
         if concise and query:
@@ -200,14 +233,86 @@ class WorkspaceOperations:
                            or d.severity == Severity.ERROR]
         if current.diagnostic is not None:
             diagnostics.append(current.diagnostic)
-        elif stale:
+        elif stale and page.snapshot_id != current.snapshot_id:
             diagnostics.append(Diagnostic('stale_snapshot', Severity.WARNING,
                                           'The selected snapshot differs from current workspace inputs.'))
-        return Response(page.snapshot_id, self.store.workspace_id, current.snapshot_id, page.completeness,
-                        [_item(item) for item in page.items], [asdict(d) for d in diagnostics], page.next_cursor,
+        items = [_item(item) for item in page.items]
+        by_context = {m["context_id"]: m for m in freshness}
+        for item in items:
+            symbol = item.get("symbol", item.get("source", item))
+            module = by_context.get(symbol.get("context_id"))
+            if module is None:
+                continue
+            source_id = page.previous_snapshots.get(module["context_id"], page.snapshot_id)
+            item["snapshot_id"] = source_id
+            item["stale"] = module["status"] in ("stale", "pending")
+            if item["stale"]:
+                item["warning"] = f"Stale match from {module['path']}. Refresh this module before relying on it."
+            elif module["status"] == "unavailable":
+                item["stale"] = None
+                item["warning"] = f"Freshness unavailable for {module['path']}."
+        absence = None
+        if query and query.operation in ("search", "definition") and not items:
+            absence = "absent" if query.status == "complete" and page.completeness == Completeness.COMPLETE else "unknown"
+        response = Response(page.snapshot_id, self.store.workspace_id, current.snapshot_id, page.completeness,
+                        items, [asdict(d) for d in diagnostics], page.next_cursor,
                         list(page.context_ids), list(page.context_coverage), page.page_truncated,
                         page.depth_truncated, stale, coverage_details={} if concise else page.coverage_details,
-                        query_coverage=query)
+                        query_coverage=query, module_freshness=freshness, absence=absence)
+        if freshness:
+            self._refresh_status(response)
+        return response
+
+    def _refresh_status(self, response: Response) -> None:
+        if not self.config.execution_limits.enabled:
+            response.refresh_state = "disabled"
+            if response.stale or response.snapshot_id is None:
+                response.diagnostics.append(asdict(Diagnostic(
+                    "refresh_disabled", Severity.WARNING, "Local execution is disabled. Enable it to refresh the index."
+                )))
+        elif self._refresh_queue:
+            response.refresh_state, error = self._refresh_queue.status()
+            if error:
+                response.diagnostics.append(asdict(Diagnostic("refresh_failed", Severity.ERROR, error)))
+        if response.refresh_state is None and any(m["status"] == "pending" for m in response.module_freshness):
+            response.refresh_state = "pending"
+
+    def _freshness(self, current: _CurrentInputs, page: QueryPage, pinned: bool,
+                   context_id: str | None) -> list[dict[str, Any]]:
+        """Compare the queried generation, including its import closures, with the live capture."""
+        selected, cache = self.store.read_cache(self.store.workspace_id, page.snapshot_id)
+        changes = None
+        if not pinned and current.snapshot and current.snapshot != selected:
+            changes = InputChanges(self.config, selected, current.snapshot)
+        contexts = {c.id: c for c in current.contexts}
+        ids = set(page.context_ids)
+        if not pinned and context_id is None:
+            ids.update(contexts)
+        modules = []
+        for key in sorted(ids):
+            entry = cache.get(key)
+            context = contexts.get(key)
+            path = entry.root_module if entry else context.root_module
+            changed = set()
+            status = "current"
+            if entry is None:
+                status = "unindexed"
+            elif key in page.pending_contexts:
+                status = "pending"
+            elif not pinned and current.snapshot is None:
+                status = "unavailable"
+            elif not pinned and context is None:
+                status = "stale"
+                changed.add(path)
+            elif changes:
+                changed = changes.affected(context, entry)
+                if changed:
+                    status = "stale"
+            if status == "current" and (not entry.input_digests or entry.completeness == Completeness.UNAVAILABLE):
+                status = "unavailable"
+            modules.append({"path": path, "context_id": key, "status": status,
+                            "changed_inputs": sorted(changed), "snapshot_id": selected.id if entry else None})
+        return modules
 
     def workspace_status(self, snapshot_id: str | None = None) -> Response:
         current = self._current()
@@ -222,51 +327,90 @@ class WorkspaceOperations:
             response = Response(None, self.store.workspace_id, current.snapshot_id, Completeness.UNAVAILABLE,
                                 diagnostics=[asdict(d) for d in diagnostics], stale=None)
             modules = current.modules
+            response.module_freshness = _unindexed(modules)
+            self._refresh_status(response)
         else:
             with self.store.open_query(selected.id) as reader:
                 ids = tuple(key for key, _ in reader.contexts)
                 completeness = combined_coverage(status for _, status in reader.contexts)
                 page = QueryPage(selected.id, (), reader.diagnostics(ids), completeness,
                                  context_ids=ids, context_coverage=reader.contexts,
-                                 coverage_details=reader.coverage_details)
-                response = self._response(current, page)
+                                 coverage_details=reader.coverage_details, pending_contexts=reader.pending_contexts)
+                response = self._response(current, page, pinned=snapshot_id is not None)
                 modules = reader.context_modules
         response.items = [{'context_id': key, 'root_module': module} for key, module in modules]
         return response
 
-    def refresh_index(self, *, progress: ProgressCallback | None = None) -> Response:
+    def refresh_index(self, module: str | None = None, *, progress: ProgressCallback | None = None) -> Response:
         self._check_config()
-        snapshot = self.index.refresh(self.config, progress=progress)
+        if self._refresh_queue:
+            snapshot = self._refresh_queue.refresh(module, progress)
+        else:
+            snapshot = self.index.refresh(self.config, progress=progress, module=module)
         if progress is not None:
             progress("Checking published index", 0, 0)
         return self.workspace_status(snapshot.id)
 
-    def _snapshot(self, snapshot_id: str | None) -> tuple[str, _CurrentInputs]:
+    def _snapshot(self, snapshot_id: str | None, *, allow_missing: bool = False) -> tuple[str, _CurrentInputs]:
         current = self._current()
         try:
             selected = self.store.open_snapshot(self.store.workspace_id, snapshot_id)
         except KeyError:
-            raise ValueError('No matching snapshot for approved workspace; refresh the index first') from None
+            if snapshot_id is not None:
+                raise ValueError('No matching snapshot for approved workspace') from None
+            if self._refresh_queue and current.snapshot_id:
+                self._refresh_queue.schedule(current.snapshot_id)
+            if allow_missing:
+                return "", current
+            raise ValueError('No index for approved workspace; refresh the index first') from None
+        if (snapshot_id is None and self._refresh_queue and current.snapshot_id
+                and (selected.id != current.snapshot_id or self.store.has_pending(selected.id))):
+            self._refresh_queue.schedule(current.snapshot_id)
         return selected.id, current
 
     def search_symbols(self, text: str, snapshot_id: str | None = None, context_id: str | None = None,
                        limit: int = 50, cursor: str | None = None, *, concise: bool = False) -> Response:
-        selected, current = self._snapshot(snapshot_id)
-        page = self.queries.search(selected, text, limit, cursor, context_id=context_id)
-        return self._response(current, page, concise=concise)
+        _bound(limit, 200, 'limit')
+        if not text.strip():
+            raise ValueError('Search text must not be empty')
+        selected, current = self._snapshot(snapshot_id, allow_missing=True)
+        if selected:
+            try:
+                page = self.queries.search(selected, text, limit, cursor, context_id=context_id,
+                                           live=snapshot_id is None)
+            except KeyError:
+                if snapshot_id is not None or context_id not in dict(current.modules):
+                    raise
+            else:
+                return self._response(current, page, concise=concise, pinned=snapshot_id is not None,
+                                      context_id=context_id)
+        if cursor is not None:
+            raise ValueError("Invalid cursor for an unindexed search")
+        modules = [(key, path) for key, path in current.modules if context_id is None or key == context_id]
+        if context_id is not None and not modules:
+            raise KeyError(context_id)
+        diagnostics = [Diagnostic("index_missing", Severity.INFO, "Refresh the unindexed modules before searching.")]
+        if current.diagnostic:
+            diagnostics.append(current.diagnostic)
+        response = Response(selected or None, self.store.workspace_id, current.snapshot_id, Completeness.UNAVAILABLE,
+                            diagnostics=[asdict(d) for d in diagnostics], stale=bool(selected) or None,
+                            query_coverage=QueryCoverage("search", text, "unknown", reasons=("unindexed",)),
+                            absence="unknown", module_freshness=_unindexed(modules))
+        self._refresh_status(response)
+        return response
 
     def get_definition(self, selector: str, snapshot_id: str | None = None, context_id: str | None = None,
                        limit: int = 50, cursor: str | None = None, *, concise: bool = False) -> Response:
         selected, current = self._snapshot(snapshot_id)
         page = self.queries.definition(selected, selector, context_id, limit=limit, cursor=cursor)
-        return self._response(current, page, concise=concise)
+        return self._response(current, page, concise=concise, pinned=snapshot_id is not None, context_id=context_id)
 
     def _graph(self, operation: str, selector: str, snapshot_id: str | None, context_id: str | None,
                depth: int, limit: int, cursor: str | None, *, concise: bool, edge_kind: str | None = None) -> Response:
         selected, current = self._snapshot(snapshot_id)
         page = self.queries.navigate(selected, selector, operation, context_id, depth, limit, cursor,
                                      edge_kind=edge_kind)
-        return self._response(current, page, concise=concise)
+        return self._response(current, page, concise=concise, pinned=snapshot_id is not None, context_id=context_id)
 
     def get_references(self, selector: str, snapshot_id: str | None = None, context_id: str | None = None,
                        limit: int = 50, cursor: str | None = None, *, concise: bool = False) -> Response:
@@ -293,7 +437,7 @@ class WorkspaceOperations:
         records = self.jobs.proof_records(result) if result else ()
         page = self.proofs.context(selected, target, context_id, limit=limit, cursor=cursor,
                                    job_id=job_id, obligations=records)
-        response = self._response(current, page)
+        response = self._response(current, page, pinned=snapshot_id is not None, context_id=context_id)
         if result and not result.evidence["complete"]:
             response.completeness = Completeness.PARTIAL
             response.diagnostics.extend(asdict(Diagnostic("tlapm_report", Severity.WARNING, message))
@@ -304,4 +448,4 @@ class WorkspaceOperations:
                     limit: int = 50, cursor: str | None = None) -> Response:
         selected, current = self._snapshot(snapshot_id)
         page = self.proofs.find_lemmas(selected, goal, context_id, limit, cursor)
-        return self._response(current, page)
+        return self._response(current, page, pinned=snapshot_id is not None, context_id=context_id)

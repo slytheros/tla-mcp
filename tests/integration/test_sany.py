@@ -454,3 +454,59 @@ def test_instance_selectors_and_projected_bindings(config):
         assert page.query_coverage.status == "partial"
     page = queries.navigate(snapshot.id, "Copies!Result", "dependencies", context.id, depth=1, edge_kind="cites")
     assert page.query_coverage.status == "complete" and not page.items
+
+
+def test_review_105_incremental_refresh(config):
+    from tla_mcp.main import WorkspaceService
+
+    root = config.root
+    config = replace(config, source_roots=(Path("review"),))
+    review = root / "review"
+    review.mkdir()
+    proof = review / "Proof.tla"
+    caller = review / "Caller.tla"
+    other = review / "Other.tla"
+    proof.write_text("---- MODULE Proof ----\nTHEOREM OldClaim == TRUE\n====\n")
+    caller.write_text("---- MODULE Caller ----\nTHEOREM Check == TRUE\n====\n")
+    other.write_text("---- MODULE Other ----\nTHEOREM OtherClaim == TRUE\n====\n")
+    service = WorkspaceService(config)
+    first = service.refresh_index()
+    contexts = {item["root_module"]: item["context_id"] for item in first.items}
+    proof.write_text("---- MODULE Proof ----\nTHEOREM NewClaim == TRUE\n====\n")
+    caller.write_text("---- MODULE Caller ----\nEXTENDS Proof\nTHEOREM Check == NewClaim\n====\n")
+
+    missing = service.search_symbols("NewClaim", concise=True)
+    assert not missing.items and missing.query_coverage.status == "unknown"
+    assert {m["path"] for m in missing.module_freshness if m["status"] == "stale"} == {
+        "review/Proof.tla", "review/Caller.tla"
+    }
+    old, = service.search_symbols("OldClaim").items
+    assert old["stale"] and old["snapshot_id"] == first.snapshot_id
+    independent = service.search_symbols("OtherClaim", context_id=contexts["review/Other.tla"])
+    assert not independent.items[0]["stale"]
+    assert not independent.stale
+    absent = service.search_symbols("DefinitelyMissing", context_id=contexts["review/Other.tla"])
+    assert absent.absence == ("absent" if config.toolchain.sany_helper else "unknown")
+    other.write_text("---- MODULE Other ----\nTHEOREM Revised == TRUE\n====\n")
+    partial = service.refresh_index("review/Proof.tla")
+    assert partial.completeness == "partial"
+    assert service.get_definition("Proof!NewClaim").items
+    references = service.get_references("Proof!NewClaim", context_id=contexts["review/Caller.tla"])
+    assert any(item["source"]["name"] == "Check" for item in references.items)
+    matches = service.search_symbols("Claim").items
+    assert {item["snapshot_id"] for item in matches} == {first.snapshot_id, partial.snapshot_id}
+    stale, = [item for item in matches if item["stale"]]
+    assert stale["name"] == "OtherClaim" and stale["snapshot_id"] == first.snapshot_id
+    assert service.get_definition(stale["id"], stale["snapshot_id"], stale["context_id"]).items
+    assert "review/Other.tla" in stale["warning"]
+    pinned = service.search_symbols("OtherClaim", partial.snapshot_id)
+    assert not pinned.items and pinned.query_coverage.status == "unknown"
+    assert any(m["status"] == "pending" for m in pinned.module_freshness)
+    page = service.search_symbols("Claim", limit=1)
+    assert page.next_cursor
+    assert service.refresh_index().snapshot_id == partial.snapshot_id
+    with pytest.raises(ValueError, match="cursor"):
+        service.search_symbols("Claim", limit=1, cursor=page.next_cursor)
+    assert not service.search_symbols("OtherClaim").items
+    assert service.search_symbols("OldClaim", first.snapshot_id).items
+    assert not service.search_symbols("NewClaim", first.snapshot_id).items

@@ -37,6 +37,8 @@ class QueryReader(Protocol):
     contexts: tuple[tuple[str, Completeness], ...]
     coverage_details: dict[str, CoverageDetails]
     analysis_versions: tuple[tuple[str, int], ...]
+    previous_snapshots: dict[str, str]
+    pending_contexts: tuple[str, ...]
 
     def diagnostics(self, context_ids: tuple[str, ...]) -> tuple[Diagnostic, ...]: ...
 
@@ -45,7 +47,8 @@ class QueryReader(Protocol):
     def instance(self, context_id: str, instance_id: str) -> ModuleInstance: ...
     def lookup(self, selector: str, context_id: str | None) -> tuple[Symbol, ...]: ...
 
-    def search(self, text: str, context_id: str | None, limit: int, offset: int) -> tuple[Symbol, ...]:
+    def search(self, text: str, context_id: str | None, limit: int, offset: int, *,
+               live: bool = False) -> tuple[Symbol, ...]:
         """Rank exact qualified name, exact name, then their case-insensitive matches.
 
         Next prefer a case-insensitive name prefix, then a qualified-name substring,
@@ -168,7 +171,7 @@ def _page[T](
         context_ids=context_ids, context_coverage=context_coverage,
         coverage_details={key: reader.coverage_details[key] for key in context_ids if key in reader.coverage_details},
         page_truncated=more, depth_truncated=depth_truncated,
-        query_coverage=query,
+        query_coverage=query, pending_contexts=reader.pending_contexts,
     )
 
 
@@ -179,18 +182,20 @@ class SemanticQueries:
         self.store = store
 
     def search(self, snapshot_id: str, text: str, limit: int = 50, cursor: str | None = None, *,
-               context_id: str | None = None) -> QueryPage[Symbol]:
+               context_id: str | None = None, live: bool = False) -> QueryPage[Symbol]:
         _bound(limit, 200, 'limit')
         text = text.strip()
         if not text:
             raise ValueError('Search text must not be empty')
         with self.store.open_query(snapshot_id) as reader:
             contexts = _context_ids(reader, context_id)
-            fingerprint = _fingerprint(snapshot_id, reader, 'search', text, context_id, limit)
+            sources = reader.previous_snapshots if live else {}
+            fingerprint = _fingerprint(snapshot_id, reader, 'search', text, context_id, limit, live, sources)
             offset = _offset(cursor, fingerprint)
-            items = reader.search(text, context_id, limit + 1, offset)
-            return _page(snapshot_id, reader, contexts, items, limit, offset, fingerprint,
+            items = reader.search(text, context_id, limit + 1, offset, live=live)
+            page = _page(snapshot_id, reader, contexts, items, limit, offset, fingerprint,
                          query=QueryCoverage("search", text, "unknown"))
+            return replace(page, previous_snapshots=sources)
 
     def definition(self, snapshot_id: str, selector: str, context_id: str | None = None, *,
                    limit: int = 50, cursor: str | None = None) -> QueryPage[Symbol]:

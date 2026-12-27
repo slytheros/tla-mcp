@@ -60,7 +60,7 @@ Tool arguments select data from the launch-approved workspace. Execution is disa
 | `get_proof_context` | `proof-context TARGET` | Recover the source-level context of a theorem or proof step |
 | `find_lemmas` | `find-lemmas GOAL` | Rank candidate theorems for a formula or search text |
 
-`workspace_status` and `refresh_index` take no tool arguments. The search tool requires `text`, the proof context tool requires `target`, and lemma discovery requires `goal`. The remaining query tools require `selector`. Selectors and proof targets accept an opaque symbol ID, an exact qualified name such as `Module!Operator`, or an unqualified name. Definition, graph and proof context queries return matching candidates with `ambiguous_selector` if the name is ambiguous. Select a candidate by ID or context before continuing.
+`workspace_status` accepts an optional `snapshot_id`. With no arguments, `refresh_index` refreshes the workspace. Pass `module` to prioritize a workspace-relative TLA+ file. The search tool requires `text`, the proof context tool requires `target`, and lemma discovery requires `goal`. The remaining query tools require `selector`. Selectors and proof targets accept an opaque symbol ID, an exact qualified name such as `Module!Operator`, or an unqualified name. Definition, graph and proof context queries return matching candidates with `ambiguous_selector` if the name is ambiguous. Select a candidate by ID or context before continuing.
 
 All seven query tools accept these optional arguments, with corresponding CLI flags.
 
@@ -71,7 +71,7 @@ All seven query tools accept these optional arguments, with corresponding CLI fl
 | `limit` | `--limit` | Page size, 1–200, default 50 |
 | `cursor` | `--cursor` | Opaque continuation token from the preceding page |
 
-Dependencies and impact also accept `depth` (`--depth`), 1–8, default 2. References are always direct. Continue a paginated result using the same tool, snapshot, selector or text, context and bounds. A change in coverage for that snapshot also invalidates its cursors.
+Dependencies and impact also accept `depth` (`--depth`), 1–8, default 2. References are always direct. Continue a paginated result using the same tool, snapshot, selector or text, context and bounds. A change in coverage or in the snapshots supplying live matches invalidates the cursor. Restart the search after publication.
 
 Search ranks exact qualified names first, then exact short names, then their case-insensitive matches in the same order. Name prefixes precede qualified-name substrings and other text matches. Ties sort by qualified name, context ID and symbol ID before pagination. For a retry of the same snapshot, publication prefers complete over partial over unavailable coverage per context, then the higher analysis version. Ties retain the existing batch.
 
@@ -86,6 +86,20 @@ uv run --locked tla-mcp "${args[@]}" dependencies 'ReceiveChronologyProof!Preser
   --context-id "$context_id" --depth 1 --edge-kind cites --concise
 ```
 
+## Incremental refresh and pinned reviews
+
+With local execution enabled, the first live MCP query that sees a change queues a background refresh. The query returns the best available results with freshness warnings. Repeated queries share the work. An explicit request takes priority at the next analysis boundary. Use `workspace_status` to check progress. The CLI runs refreshes explicitly.
+
+For example, after editing `Proof.tla` and its caller, search for the new theorem. If the result is empty, check `absence` and `module_freshness`. To prioritize the proof, call `refresh_index` with `{"module":"Proof.tla"}` or run the CLI command below.
+
+```sh
+uv run --locked tla-mcp "${args[@]}" index --module Proof.tla
+```
+
+The server publishes the requested proof, changed imports and affected dependents together. A partial snapshot can have other changed contexts pending. Live searches include the last indexed matches for those contexts, marked stale. The next live query queues remaining work if necessary. A full refresh also completes pending analysis.
+
+Pass a previously indexed `snapshot_id` to review those sources. Pinned queries skip automatic refresh and use only that snapshot, even when the working tree changes. Coverage can improve for the same source identity. If a context is pending, a pinned query reports the gap. Follow a live match using its own `snapshot_id`, `context_id` and symbol ID to keep definition and graph queries on the same sources.
+
 ## Versioned result envelope
 
 Structured MCP content and JSON text fallback contain the same payload as the CLI. Each payload contains these fields.
@@ -94,7 +108,10 @@ Structured MCP content and JSON text fallback contain the same payload as the CL
 - `completeness` (`complete`, `partial`, `unavailable`), `context_ids`, and `context_coverage` (pairs of context ID and coverage). Completeness applies to the indexed scope.
 - `query_coverage` reports the operation, subject, depth, optional edge kind, status and reason codes for the five navigation tools above. The scope is the returned `context_ids`. Other operations return null.
 - `coverage_details` maps each analysed context ID to independent `bindings`, `locations` and `instances` statuses. The counts `token_edges`, `application_edges` and `missing_edges` cover ordinary references, citations and DEF expansions, excluding substitution-value edges. `instance_count` counts instance sites. `instance_gaps` counts missing owners, paths or origin links. The map is empty for non-navigation responses and omits older contexts until refresh.
-- `stale`, which is true if indexed and current input identities differ, false if they match, and null if either is unavailable. Diagnostics report stale or unavailable freshness. Historical and stale pages retain their indexed data.
+- `module_freshness` lists each root path, context ID, snapshot ID, status and affected inputs in `changed_inputs`. A context can be `current`, `stale`, `unindexed`, `pending` or `unavailable`. An import edit can affect multiple roots. A new library candidate can change resolution.
+- `stale` summarizes the live query scope. A pinned response compares the selected snapshot with the working tree. A null value means freshness is unavailable. Each search match carries its source `snapshot_id` and `stale` flag. Stale matches include a warning with the affected path.
+- `absence` is `absent` for an empty search or definition with current, complete coverage of the selected scope. It is `unknown` when freshness or coverage leaves a gap and null for other results.
+- `refresh_state` reports `queued`, `running`, `pending`, `failed` or `disabled` when applicable. Inspect diagnostics for failures. With execution disabled, live queries still check freshness.
 - `items`, which contain symbol records (including `id`, `qualified_name`, declaration span and context) for search, definition and ambiguous graph selections. Graph items contain `edge`, `source`, `target` and `distance`. Status and refresh items describe published contexts with their root-module paths, or discovered contexts before the first index.
 - `diagnostics`, `next_cursor`, `page_truncated` and `depth_truncated`. Page and traversal limits are independent of semantic coverage.
 
@@ -102,7 +119,7 @@ Structured MCP content and JSON text fallback contain the same payload as the CL
 
 - `complete` means the selected operation has scan evidence for its scope, with no relevant gaps or page or depth limits. An empty result supports absence within that indexed scope. Check the requested relationship and context before drawing a wider conclusion.
 - `partial` means the answer has a known limitation. For example, `skipped_instance_body` can affect reverse searches even when the missing consumer is absent from the result. A forward search considers the owners it expanded. A dropped edge with a known target affects reverse searches for that target. Unlocalized gaps apply to the entire selected scope.
-- `unknown` means the query could not establish coverage. Examples include ambiguous selectors, unavailable scan evidence, historical snapshots and failed freshness checks. Older databases and the XML reader lack the scan markers. Refresh with the version 3 helper to collect them.
+- `unknown` means the query could not establish coverage. Examples include ambiguous selectors, unavailable scan evidence, pending contexts and failed freshness checks. Older databases and the XML reader lack the scan markers. Refresh with the version 3 helper to collect them.
 
 Check each result's `provenance` and `span_kind` for the reliability and precision of that match. A reference can have a resolved target and an application range that is sufficient to read the expression. An unrelated range does not affect a direct citation search. A conservative dependency can still be useful even when the search is partial. A continuation page reports `previous_page` because it contains only part of the answer.
 

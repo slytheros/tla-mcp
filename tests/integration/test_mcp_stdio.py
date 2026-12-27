@@ -289,3 +289,44 @@ def test_slytheros_stdio_navigation(tmp_path, sany_helper):
                        for i in impact.structured_content['items'])
 
     asyncio.run(exercise())
+
+
+def test_live_search_refreshes_once_and_pinned_search_stays_fixed(launch, tmp_path):
+    async def exercise(log):
+        params = StdioServerParameters(command=sys.executable, args=[*launch, 'serve'])
+        async with Client(stdio_client(params, errlog=log), mode='legacy', read_timeout_seconds=30) as client:
+            async def call(name, **arguments):
+                result = await client.call_tool(name, arguments)
+                assert not result.is_error, result.content
+                return result.structured_content
+
+            first = await call('refresh_index')
+            old = first['snapshot_id']
+            (tmp_path / 'Tiny.tla').write_text('---- MODULE Tiny ----\nTHEOREM NewClaim == TRUE\n====\n')
+            pinned = await call('search_symbols', text='Claim', snapshot_id=old)
+            assert pinned['items'][0]['name'] == 'Claim'
+            assert pinned['items'][0]['snapshot_id'] == old
+            assert (await call('workspace_status'))['snapshot_id'] == old
+            assert not pinned['refresh_state']
+
+            missing = await call('search_symbols', text='NewClaim', concise=True)
+            assert missing['absence'] == 'unknown'
+            assert any(m['path'] == 'Tiny.tla' and m['status'] == 'stale' for m in missing['module_freshness'])
+            await call('search_symbols', text='NewClaim')
+            async with asyncio.timeout(15):
+                while True:
+                    status = await call('workspace_status')
+                    assert status['refresh_state'] != 'failed', status
+                    if not status['stale']:
+                        break
+                    await asyncio.sleep(0.05)
+            fresh = await call('search_symbols', text='NewClaim')
+            assert fresh['items'][0]['snapshot_id'] == status['snapshot_id'] != old
+            assert not fresh['items'][0]['stale']
+            assert not (await call('search_symbols', text='NewClaim', snapshot_id=old))['items']
+            (tmp_path / 'Other.tla').write_text('---- MODULE Other ----\nY == FALSE\n====\n')
+            updated = await call('refresh_index', module='Other.tla')
+            assert updated['snapshot_id'] == cli(launch, 'index', '--module', 'Other.tla')['snapshot_id']
+
+    with TemporaryFile(mode='w+') as log:
+        asyncio.run(exercise(log))

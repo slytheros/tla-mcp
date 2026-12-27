@@ -29,7 +29,8 @@ def parser() -> argparse.ArgumentParser:
     parser.add_argument('--max-workers', type=int, default=1, help='Maximum concurrent workers')
     parser.add_argument('--memory-mib', type=int, default=1024)
     commands = parser.add_subparsers(dest='command', required=True)
-    commands.add_parser('index', help='Refresh and publish the semantic index')
+    index = commands.add_parser('index', help='Refresh and publish the semantic index')
+    index.add_argument('--module', help='Refresh a workspace-relative module and affected dependencies first')
     commands.add_parser('status', help='Inspect published and current inputs')
     commands.add_parser('serve', help='Run the MCP stdio server')
     submit = commands.add_parser('submit-verification', help='Queue a snapshot-bound check')
@@ -100,10 +101,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == 'index':
             if sys.stderr.isatty():
                 with tqdm(desc='Indexing', unit='module', dynamic_ncols=True, file=sys.stderr) as bar:
-                    response = service.refresh_index(progress=partial(_index_progress, bar))
+                    response = service.refresh_index(args.module, progress=partial(_index_progress, bar))
                     bar.set_postfix_str('Index refresh complete')
             else:
-                response = service.refresh_index()
+                response = service.refresh_index(args.module)
         elif args.command == 'submit-verification':
             response = service.submit_verification(args.tool, args.target, args.configuration, args.snapshot_id,
                                                    args.job_timeout_seconds, args.job_memory_mib, args.workers,

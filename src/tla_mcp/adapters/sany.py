@@ -46,7 +46,6 @@ import os
 import re
 import time
 import xml.parsers.expat
-from bisect import bisect_right
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -97,6 +96,7 @@ from tla_mcp.toolchain import (
     standard_module_source,
 )
 from tla_mcp.workspace import capture_workspace, workspace_identity
+from tla_mcp.workspace import source_tokens as _tokens
 
 STEP_NAME_RE = re.compile(r"^<(\d+)>(.+)$")
 BUILTIN_FILE = "--TLA+ BUILTINS--"
@@ -1177,33 +1177,6 @@ class _Source:
         selected[0] = selected[0][span.start_column - 1:]
         selected[-1] = selected[-1][:span.end_column - 1]
         return "\n".join(selected)
-
-
-def _tokens(text: str, *, include_comments: bool = False):
-    """Yield source tokens with positions, optionally retaining comments."""
-    token = re.compile(r'\(\*|\*\)|\\\*[^\n]*|"(?:\\.|[^"\\])*"|[A-Za-z_][A-Za-z_0-9]*|-{4,}|[^\s]')
-    comment = re.compile(r"\(\*|\*\)")
-    text = text.expandtabs(8)
-    line_offsets = [0, *(m.end() for m in re.finditer(r"\n", text))]
-    offset = 0
-    while match := token.search(text, offset):
-        value = match.group()
-        offset = match.end()
-        if value == "(*":
-            depth = 1
-            while depth and (end := comment.search(text, offset)):
-                offset = end.end()
-                depth += 1 if end.group() == "(*" else -1
-            if depth:
-                return
-            if not include_comments:
-                continue
-            value = text[match.start():offset]
-        elif value.startswith('"') or (value.startswith("\\*") and not include_comments):
-            continue
-        line = bisect_right(line_offsets, match.start())
-        column = match.start() - line_offsets[line - 1] + 1
-        yield value, line, column
 
 
 def _source_comments(text: str) -> str:

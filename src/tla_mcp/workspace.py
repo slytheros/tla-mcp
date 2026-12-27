@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
+from bisect import bisect_right
 from collections.abc import Iterator
 from dataclasses import asdict, fields
 from hashlib import file_digest, sha256
@@ -158,3 +160,43 @@ def _capture(
         (workspace_id, tuple(asdict(context) for context in contexts), source_digests, toolchain_digest)
     )
     return Snapshot(snapshot_id, workspace_id, source_digests, toolchain_digest, config_digest)
+
+
+def source_tokens(text: str, *, include_comments: bool = False):
+    """Yield source tokens with positions, optionally retaining comments."""
+    token = re.compile(r'\(\*|\*\)|\\\*[^\n]*|"(?:\\.|[^"\\])*"|[A-Za-z_][A-Za-z_0-9]*|-{4,}|[^\s]')
+    comment = re.compile(r"\(\*|\*\)")
+    text = text.expandtabs(8)
+    line_offsets = [0, *(m.end() for m in re.finditer(r"\n", text))]
+    offset = 0
+    while match := token.search(text, offset):
+        value = match.group()
+        offset = match.end()
+        if value == "(*":
+            depth = 1
+            while depth and (end := comment.search(text, offset)):
+                offset = end.end()
+                depth += 1 if end.group() == "(*" else -1
+            if depth:
+                return
+            if not include_comments:
+                continue
+            value = text[match.start():offset]
+        elif value.startswith('"') or (value.startswith("\\*") and not include_comments):
+            continue
+        line = bisect_right(line_offsets, match.start())
+        column = match.start() - line_offsets[line - 1] + 1
+        yield value, line, column
+
+
+def import_names(text: str) -> set[str]:
+    """Find possible new imports for refresh scheduling, leaving resolution to SANY."""
+    tokens = iter(token for token, _, _ in source_tokens(text))
+    names = set()
+    for token in tokens:
+        if token in ("EXTENDS", "INSTANCE"):
+            names.add(next(tokens, ""))
+            if token == "EXTENDS":
+                while next(tokens, None) == ",":
+                    names.add(next(tokens, ""))
+    return names

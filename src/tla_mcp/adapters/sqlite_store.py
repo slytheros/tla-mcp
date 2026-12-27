@@ -36,7 +36,7 @@ from tla_mcp.domain import (
     WorkspaceConfig,
     combined_coverage,
 )
-from tla_mcp.index import CacheEntry, publication_rank
+from tla_mcp.index import PENDING_VERSION, CacheEntry, SourceChanged, publication_rank
 from tla_mcp.workspace import capture_workspace, discover, workspace_identity
 
 # Keep the existing file so upgrading a workspace preserves its history.
@@ -74,6 +74,10 @@ CREATE TABLE IF NOT EXISTS contexts (
     completeness TEXT NOT NULL,
     batch BLOB NOT NULL,
     UNIQUE (snapshot_id, context_id)
+);
+CREATE TABLE IF NOT EXISTS pending_contexts (
+    context_key INTEGER PRIMARY KEY REFERENCES contexts ON DELETE CASCADE,
+    previous_snapshot_id TEXT REFERENCES snapshots(id)
 );
 CREATE TABLE IF NOT EXISTS context_inputs (
     context_key INTEGER NOT NULL REFERENCES contexts ON DELETE CASCADE,
@@ -478,24 +482,32 @@ class SQLiteStore:
                 raise KeyError(snapshot_id)
             return self._read_batches(db, snapshot_id)
 
-    def read_cache(self, workspace_id: str) -> tuple[Snapshot, dict[str, CacheEntry]]:
+    def has_pending(self, snapshot_id: str) -> bool:
+        with self._connect() as db:
+            return db.execute("""SELECT 1 FROM pending_contexts JOIN contexts USING(context_key)
+                                 WHERE snapshot_id=? LIMIT 1""", (snapshot_id,)).fetchone() is not None
+
+    def read_cache(self, workspace_id: str, snapshot_id: str | None = None) -> tuple[Snapshot, dict[str, CacheEntry]]:
         """Read only closure metadata to decide reuse, without loading all graph payloads."""
         with self._connect() as db:
             db.execute("BEGIN")
-            snapshot = self._open_snapshot(db, workspace_id, None)
+            snapshot = self._open_snapshot(db, workspace_id, snapshot_id)
             inputs = {key: [] for key, in db.execute(
                 "SELECT context_id FROM contexts WHERE snapshot_id=?", (snapshot.id,))}
-            digests = dict(snapshot.source_digests)
-            for key, path in db.execute(
-                "SELECT context_id, path FROM context_inputs JOIN contexts USING(context_key) "
-            "WHERE snapshot_id=? ORDER BY context_id, path",
-                (snapshot.id,),
+            for key, path, digest in db.execute(
+                """SELECT c.context_id, i.path, f.digest FROM contexts c
+                   LEFT JOIN pending_contexts p USING(context_key)
+                   JOIN contexts source ON source.context_id=c.context_id
+                     AND source.snapshot_id=COALESCE(p.previous_snapshot_id,c.snapshot_id)
+                   JOIN context_inputs i ON i.context_key=source.context_key
+                   JOIN files f ON f.snapshot_id=source.snapshot_id AND f.path=i.path
+                   WHERE c.snapshot_id=? ORDER BY c.context_id, i.path""", (snapshot.id,),
             ):
-                inputs[key].append((path, digests[path]))
-            entries = {key: CacheEntry(Completeness(value), tuple(inputs[key]), version)
-                       for key, value, version in db.execute(
-                "SELECT context_id, completeness, COALESCE(version,0) FROM contexts "
-                "LEFT JOIN context_analysis USING(context_key) WHERE snapshot_id=?", (snapshot.id,))}
+                inputs[key].append((path, digest))
+            entries = {key: CacheEntry(Completeness(value), tuple(inputs[key]), version, root)
+                       for key, value, version, root in db.execute(
+                """SELECT context_id, completeness, COALESCE(version,0), root_module
+                   FROM contexts LEFT JOIN context_analysis USING(context_key) WHERE snapshot_id=?""", (snapshot.id,))}
             return snapshot, entries
 
     def read_batch(self, snapshot_id: str, context_id: str) -> AnalysisBatch:
@@ -535,7 +547,7 @@ class SQLiteStore:
 
     def _publish_head(self, db: sqlite3.Connection, snapshot: Snapshot) -> None:
         if capture_workspace(self.config)[1] != snapshot:
-            raise ValueError("Source snapshot changed during analysis")
+            raise SourceChanged("Source snapshot changed during analysis")
         db.execute(
             """INSERT INTO index_head VALUES (?, ?)
                ON CONFLICT(workspace_id) DO UPDATE SET snapshot_id=excluded.snapshot_id""",
@@ -696,7 +708,7 @@ def _stage(path: Path, snapshot: Snapshot, contexts: dict, context: ResolutionCo
     if context != contexts.get(context.id) or batch.context_id != context.id or batch.snapshot_id != snapshot.id:
         raise ValueError("Analyzer returned a batch for a different context or snapshot")
     if any(diagnostic.code == "snapshot_mismatch" for diagnostic in batch.diagnostics):
-        raise ValueError("Source snapshot changed during analysis")
+        raise SourceChanged("Source snapshot changed during analysis")
     manifest = dict(snapshot.source_digests)
     if any(manifest.get(name) != digest for name, digest in batch.input_digests):
         raise ValueError("Batch input is missing from or differs from the captured manifest")
@@ -804,6 +816,17 @@ class SnapshotPublication:
                 index_seconds = 0.0
                 if winners:
                     index_seconds = _publish_rows(db, snapshot.id, winners, replacing=bool(existing))
+                # A pending context has no graph in this snapshot. Keep its last
+                # real source only for live searches, even across successive edits.
+                db.execute("""INSERT OR IGNORE INTO pending_contexts
+                              SELECT c.context_key, CASE WHEN pending.context_key IS NULL THEN old.snapshot_id
+                                                     ELSE pending.previous_snapshot_id END
+                              FROM contexts c JOIN context_analysis a USING(context_key)
+                              LEFT JOIN index_head head ON head.workspace_id=?
+                              LEFT JOIN contexts old ON old.snapshot_id=head.snapshot_id
+                                AND old.context_id=c.context_id AND old.snapshot_id<>c.snapshot_id
+                              LEFT JOIN pending_contexts pending ON pending.context_key=old.context_key
+                              WHERE c.snapshot_id=? AND a.version=?""", (snapshot.workspace_id, snapshot.id, PENDING_VERSION))
                 validating = time.monotonic()
                 if validate is not None:
                     validate()
@@ -844,6 +867,12 @@ class SQLiteQueryReader:
         self.coverage_details = {cid: CoverageDetails.from_dict(json.loads(details))
                                  for cid, _, _, _, _, details in rows if details}
         self._terms: dict[int, dict[int, str]] = {}
+        self.pending_contexts = tuple(cid for cid, version in self.analysis_versions if version == PENDING_VERSION)
+        self.previous_snapshots = {}
+        if self.pending_contexts:
+            self.previous_snapshots = dict(db.execute(
+                """SELECT context_id, previous_snapshot_id FROM pending_contexts JOIN contexts USING(context_key)
+                   WHERE snapshot_id=? AND previous_snapshot_id IS NOT NULL""", (snapshot_id,)))
 
     def graph_gaps(self, context_id: str) -> tuple[CoverageGap, ...] | None:
         return _graph_gaps(self.db, self._keys[context_id])
@@ -879,7 +908,8 @@ class SQLiteQueryReader:
                 return tuple(sorted(symbols, key=lambda s: (s.qualified_name, s.context_id, s.id)))
         return ()
 
-    def search(self, text: str, context_id: str | None, limit: int, offset: int) -> tuple[Symbol, ...]:
+    def search(self, text: str, context_id: str | None, limit: int, offset: int, *,
+               live: bool = False) -> tuple[Symbol, ...]:
         # Treat user input as text, including punctuation meaningful to FTS5.
         words = re.findall(r"[^\W_]+", text)
         fts = " AND ".join(f'"{word}"*' for word in words)
@@ -889,6 +919,14 @@ class SQLiteQueryReader:
             match = """ OR symbol_key IN (SELECT rowid FROM symbol_fts WHERE symbol_fts MATCH ?)"""
             params.append(fts)
         params.extend((limit, offset))
+        scope = "snapshot_id=?"
+        if live and self.previous_snapshots:
+            scope = """context_key IN (
+                SELECT source.context_key FROM contexts current
+                LEFT JOIN pending_contexts pending ON pending.context_key=current.context_key
+                JOIN contexts source ON source.context_id=current.context_id
+                    AND source.snapshot_id=COALESCE(pending.previous_snapshot_id,current.snapshot_id)
+                WHERE current.snapshot_id=?)"""
         rows = self.db.execute(
             f"""SELECT {_SYMBOL_COLUMNS}, CASE
                     WHEN qualified_name=? THEN 0
@@ -897,7 +935,7 @@ class SQLiteQueryReader:
                     WHEN lower(name)=lower(?) THEN 3
                     WHEN instr(lower(name), lower(?))=1 THEN 4
                     WHEN instr(lower(qualified_name), lower(?))>0 THEN 5 ELSE 6 END AS rank
-                FROM symbol_data WHERE snapshot_id=?"""
+                FROM symbol_data WHERE {scope}"""
             " AND (? IS NULL OR context_id=?) AND (instr(lower(name),lower(?))>0"
             " OR instr(lower(qualified_name),lower(?))>0" + match + ")"
             " ORDER BY rank, qualified_name, context_id, id LIMIT ? OFFSET ?", params,

@@ -1,15 +1,18 @@
 import weakref
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import fields, replace
 from hashlib import sha256
 from pathlib import Path
 from sqlite3 import connect
-from threading import Barrier, Lock
+from threading import Barrier, Event, Lock
+from time import monotonic, sleep
 
 import pytest
 
 from tla_mcp.adapters.sqlite_store import SQLiteStore
 from tla_mcp.domain import AnalysisBatch, Completeness, Diagnostic, Edge, EdgeKind, Symbol, SymbolKind, WorkspaceConfig
 from tla_mcp.index import SemanticIndex
+from tla_mcp.service import WorkspaceOperations
 from tla_mcp.workspace import capture, discover
 
 
@@ -372,3 +375,117 @@ def test_oom_retries_once_and_keeps_other_failures(setup):
     assert sorted(batch.completeness for batch in batches) == ["complete", "unavailable"]
     assert [d.code for batch in batches for d in batch.diagnostics] == ["timeout"]
     assert snapshot.completeness == "partial"
+
+
+@pytest.fixture
+def live_service(setup):
+    config, analyzer, _, _ = setup
+    config = replace(config, execution_limits=replace(config.execution_limits, enabled=True))
+    store = SQLiteStore(config)
+    service = WorkspaceOperations(config, store, SemanticIndex(analyzer, store), lambda: None)
+    service.enable_background_refresh()
+    try:
+        yield service, analyzer
+    finally:
+        service.close()
+
+
+def test_live_queries_share_refresh_and_recapture_new_edits(live_service):
+    service, analyzer = live_service
+    config = service.config
+    first = service.refresh_index()
+    source = config.root / "src/A.tla"
+    source.write_text("second")
+    started, resume, finished = Event(), Event(), Event()
+    analyzer.calls.clear()
+
+    def pause():
+        if len(analyzer.calls) == 1:
+            started.set()
+            assert resume.wait(5)
+        else:
+            finished.set()
+
+    analyzer.mutate = pause
+    try:
+        assert service.search_symbols("A", first.snapshot_id).items
+        assert not analyzer.calls
+        assert service.search_symbols("A").items[0]["stale"]
+        assert started.wait(5)
+        assert service.search_symbols("A").refresh_state == "running"
+        assert service.search_symbols("A").items[0]["stale"]
+        assert analyzer.calls == ["src/A.tla"]
+        source.write_text("third")
+        resume.set()
+        assert finished.wait(5)
+        deadline = monotonic() + 5
+        while service.workspace_status().refresh_state and monotonic() < deadline:
+            sleep(0.01)
+        assert service.workspace_status().snapshot_id != first.snapshot_id
+        assert analyzer.calls == ["src/A.tla", "src/A.tla"]
+        assert not service.search_symbols("A").stale
+    finally:
+        resume.set()
+
+
+def test_targeted_refresh_prioritizes_pending_work(live_service, monkeypatch):
+    service, analyzer = live_service
+    config = service.config
+    service.refresh_index()
+    for path in ("src/A.tla", "src/Independent.tla"):
+        (config.root / path).write_text("changed")
+    analyzer.calls.clear()
+    started, resume = Event(), Event()
+
+    def pause():
+        if len(analyzer.calls) == 1:
+            started.set()
+            assert resume.wait(5)
+
+    analyzer.mutate = pause
+    try:
+        service.search_symbols("A")
+        assert started.wait(5)
+        queue = service._refresh_queue
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            # Signal once the explicit request has joined the worker queue.
+            queued = Event()
+            submit = queue._executor.submit
+
+            def notify(*args, **kwargs):
+                task = submit(*args, **kwargs)
+                queued.set()
+                return task
+
+            monkeypatch.setattr(queue._executor, "submit", notify)
+            target = executor.submit(service.refresh_index, "src/Independent.tla")
+            assert queued.wait(5)
+            resume.set()
+            assert target.result(timeout=5).snapshot_id
+        deadline = monotonic() + 5
+        while service.workspace_status().refresh_state and monotonic() < deadline:
+            sleep(0.01)
+        assert analyzer.calls == ["src/A.tla", "src/Independent.tla", "src/A.tla"]
+        assert not service.workspace_status().stale
+    finally:
+        resume.set()
+
+
+def test_failed_live_analysis_keeps_the_previous_graph(live_service, monkeypatch):
+    service, analyzer = live_service
+    first = service.refresh_index()
+    (service.config.root / "src/A.tla").write_text("changed")
+
+    def unavailable(context, snapshot):
+        return AnalysisBatch(context.id, snapshot.id, diagnostics=(Diagnostic("timeout", "error", "Timed out"),))
+
+    monkeypatch.setattr(analyzer, "analyse", unavailable)
+    service.search_symbols("A")
+    deadline = monotonic() + 5
+    while service.workspace_status().refresh_state != "failed" and monotonic() < deadline:
+        sleep(0.01)
+    result = service.search_symbols("A")
+    assert result.refresh_state == "failed"
+    assert result.snapshot_id == first.snapshot_id
+    assert result.items[0]["stale"]
+    assert any(d["code"] == "refresh_failed" for d in result.diagnostics)

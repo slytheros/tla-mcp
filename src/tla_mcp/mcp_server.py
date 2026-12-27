@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import asynccontextmanager
 from typing import Annotated, Literal
 
 from mcp.server.mcpserver import MCPServer
@@ -23,22 +24,30 @@ def _invoke[**P](operation: Callable[P, Response], *args: P.args, **kwargs: P.kw
 
 
 def create_server(service: WorkspaceOperations) -> MCPServer:
-    server = MCPServer('tla-mcp')
+    @asynccontextmanager
+    async def lifespan(_server):
+        service.enable_background_refresh()
+        try:
+            yield
+        finally:
+            service.close()
+
+    server = MCPServer('tla-mcp', lifespan=lifespan)
 
     @server.tool()
-    def workspace_status() -> Response:
+    def workspace_status(snapshot_id: str | None = None) -> Response:
         """Inspect published index coverage, current inputs and resolution contexts."""
-        return _invoke(service.workspace_status)
+        return _invoke(service.workspace_status, snapshot_id)
 
     @server.tool()
-    def refresh_index() -> Response:
-        """Refresh the semantic index using the toolchain approved at server launch."""
-        return _invoke(service.refresh_index)
+    def refresh_index(module: str | None = None) -> Response:
+        """Refresh all changed modules or prioritize a workspace-relative .tla path and its dependents."""
+        return _invoke(service.refresh_index, module)
 
     @server.tool()
     def search_symbols(text: str, snapshot_id: str | None = None, context_id: str | None = None,
                        limit: Limit = 50, cursor: str | None = None, concise: bool = False) -> Response:
-        """Search indexed symbol names, statements and comments."""
+        """Search symbols. Live queries trigger refresh and label stale matches with their source snapshot."""
         return _invoke(service.search_symbols, text, snapshot_id, context_id, limit, cursor, concise=concise)
 
     @server.tool()
