@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
+from collections.abc import Callable, Iterator
+from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, ThreadPoolExecutor, as_completed, wait
 from dataclasses import dataclass, replace
 from multiprocessing import get_context
 from pathlib import Path
@@ -56,6 +56,7 @@ class CacheEntry:
     input_digests: tuple[tuple[str, str], ...]
     analysis_version: int = 0
     root_module: str = ""
+    bundled_modules: tuple[str, ...] | None = None
 
 
 class IndexStore(Protocol):
@@ -125,13 +126,29 @@ class InputChanges:
         if self.toolchain_changed or not batch.input_digests:
             return {context.root_module}
         changed = {path for path, digest in batch.input_digests if self.manifest.get(path) != digest}
-        # An added candidate may shadow a previous import, including a bundled module.
+        # A complete inventory lets us ignore unrelated candidates. Older or
+        # incomplete batches cannot rule out a missing or bundled dependency.
+        resolved = None
+        if batch.bundled_modules is not None:
+            resolved = {Path(path).stem: path for path, _ in batch.input_digests}
+            resolved.update({name: None for name in batch.bundled_modules})
         for library in context.ordered_library_paths:
             if library.is_relative_to(self.config.root):
                 directory = library.relative_to(self.config.root).as_posix()
             else:
                 directory = f"library://{self.config.module_search_paths.index(library)}"
-            changed.update(self.candidates.get(directory, ()))
+            candidates = self.candidates.get(directory, ())
+            if resolved is None:
+                changed.update(candidates)
+                continue
+            for path in candidates:
+                name = Path(path).stem
+                if name in resolved and path in self.manifest:
+                    changed.add(path)
+            # A later search directory cannot shadow a module already resolved here.
+            for name, path in list(resolved.items()):
+                if path and (path.rpartition("/")[0] or ".") == directory:
+                    del resolved[name]
         return changed
 
 
@@ -231,6 +248,54 @@ def _analyse_and_stage(analyse: Callable, stage: Callable, context: ResolutionCo
     return True
 
 
+class AnalysisPool:
+    """Share the worker budget across refreshes without sharing a staging database.
+
+    The coordinator owns all publication writes. An interrupted refresh can close
+    its sidecar immediately, and a later request can adopt work for the same capture.
+    """
+
+    def __init__(self, workers: int):
+        self.workers = workers
+        self.executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="tla-analysis")
+        self.snapshot_id: str | None = None
+        self.inflight: dict[ResolutionContext, Future[AnalysisBatch]] = {}
+
+    def analyse(self, snapshot: Snapshot, contexts: list[ResolutionContext], analyse: Callable,
+                interrupt: Future[None] | None) -> Iterator[tuple[ResolutionContext, AnalysisBatch]]:
+        if self.snapshot_id != snapshot.id:
+            for task in self.inflight.values():
+                task.cancel()
+            self.inflight.clear()
+            self.snapshot_id = snapshot.id
+        remaining = iter(contexts)
+        active = {}
+        while True:
+            if interrupt is not None and interrupt.done():
+                interrupt.result()
+            while len(active) < self.workers and (context := next(remaining, None)) is not None:
+                task = self.inflight.get(context)
+                if task is None:
+                    task = self.executor.submit(analyse, context)
+                    self.inflight[context] = task
+                active[task] = context
+            if not active:
+                break
+            waiting = set(active)
+            if interrupt is not None:
+                waiting.add(interrupt)
+            done, _ = wait(waiting, return_when=FIRST_COMPLETED)
+            if interrupt in done:
+                interrupt.result()
+            for task in done:
+                context = active.pop(task)
+                del self.inflight[context]
+                yield context, task.result()
+
+    def close(self) -> None:
+        self.executor.shutdown(wait=True, cancel_futures=True)
+
+
 class SemanticIndex:
     """Coordinate discovery, semantic analysis and atomic index publication."""
 
@@ -242,7 +307,8 @@ class SemanticIndex:
         self.oom_retry = oom_retry
 
     def refresh(self, workspace: WorkspaceConfig, *, progress: ProgressCallback | None = None,
-                module: str | None = None, preserve_on_failure: bool = False) -> Snapshot:
+                module: str | None = None, preserve_on_failure: bool = False,
+                pool: AnalysisPool | None = None, interrupt: Future[None] | None = None) -> Snapshot:
         config = validate_config(workspace)
         if progress is not None:
             progress("Discovering and capturing inputs", 0, 0)
@@ -325,7 +391,17 @@ class SemanticIndex:
             retry = []
             completed = len(reused)
             workers = min(len(pending), config.execution_limits.max_workers)
-            if workers <= 1:
+            if pool is not None:
+                for context, batch in pool.analyse(snapshot, pending, base_analyse, interrupt):
+                    if self.oom_retry and any(d.code == "oom" for d in batch.diagnostics):
+                        retry.append(context)
+                        continue
+                    stage(context, batch)
+                    del batch
+                    completed += 1
+                    if progress is not None:
+                        progress(f"Analysed {context.root_module}", completed, total)
+            elif workers <= 1:
                 for context in pending:
                     if progress is not None:
                         progress(f"Analysing {context.root_module}", completed, total)

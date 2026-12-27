@@ -686,6 +686,8 @@ class AnalysisBatch:
     analysis_version: int = 0
     # A completed scan may have no gaps. Older exporters supply no scan evidence.
     graph_gaps: tuple[CoverageGap, ...] | None = None
+    # None means the analyzer did not record the complete resolution inventory.
+    bundled_modules: tuple[str, ...] | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> AnalysisBatch:
@@ -701,6 +703,7 @@ class AnalysisBatch:
             proofs=tuple(ProofOutline.from_dict(proof) for proof in data["proofs"]),
             coverage_details=CoverageDetails.from_dict(data["coverage_details"]) if data.get("coverage_details") else None,
             analysis_version=data.get("analysis_version", 0),
+            bundled_modules=tuple(data["bundled_modules"]) if data.get("bundled_modules") is not None else None,
             graph_gaps=(tuple(CoverageGap.from_dict(g) for g in data["graph_gaps"])
                         if data.get("graph_gaps") is not None else None),
         )

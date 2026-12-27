@@ -79,6 +79,10 @@ CREATE TABLE IF NOT EXISTS pending_contexts (
     context_key INTEGER PRIMARY KEY REFERENCES contexts ON DELETE CASCADE,
     previous_snapshot_id TEXT REFERENCES snapshots(id)
 );
+CREATE TABLE IF NOT EXISTS context_resolution (
+    context_key INTEGER PRIMARY KEY REFERENCES contexts ON DELETE CASCADE,
+    bundled_modules TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS context_inputs (
     context_key INTEGER NOT NULL REFERENCES contexts ON DELETE CASCADE,
     path TEXT NOT NULL,
@@ -453,6 +457,7 @@ class SQLiteStore:
         metadata = json.loads(zlib.decompress(payload))
         analysis = db.execute("SELECT version, coverage FROM context_analysis WHERE context_key=?", (key,)).fetchone()
         version, details = analysis or (0, None)
+        resolution = db.execute("SELECT bundled_modules FROM context_resolution WHERE context_key=?", (key,)).fetchone()
         symbols = db.execute(f"SELECT {_SYMBOL_COLUMNS} FROM symbol_data WHERE context_key=? ORDER BY symbol_key",
                              (key,))
         instances = db.execute("SELECT payload FROM instances WHERE context_key=? ORDER BY ordinal", (key,))
@@ -460,6 +465,7 @@ class SQLiteStore:
         return AnalysisBatch(
             context_id=context_id, snapshot_id=snapshot_id, completeness=Completeness(completeness),
             analysis_version=version,
+            bundled_modules=tuple(json.loads(resolution[0])) if resolution else None,
             graph_gaps=_graph_gaps(db, key),
             coverage_details=CoverageDetails.from_dict(json.loads(details)) if details else None,
             input_digests=tuple(tuple(item) for item in metadata["input_digests"]),
@@ -504,10 +510,14 @@ class SQLiteStore:
                    WHERE c.snapshot_id=? ORDER BY c.context_id, i.path""", (snapshot.id,),
             ):
                 inputs[key].append((path, digest))
-            entries = {key: CacheEntry(Completeness(value), tuple(inputs[key]), version, root)
-                       for key, value, version, root in db.execute(
-                """SELECT context_id, completeness, COALESCE(version,0), root_module
-                   FROM contexts LEFT JOIN context_analysis USING(context_key) WHERE snapshot_id=?""", (snapshot.id,))}
+            entries = {
+                key: CacheEntry(Completeness(value), tuple(inputs[key]), version, root,
+                                tuple(json.loads(bundled)) if bundled is not None else None)
+                for key, value, version, root, bundled in db.execute(
+                    """SELECT context_id, completeness, COALESCE(version,0), root_module, bundled_modules
+                       FROM contexts LEFT JOIN context_analysis USING(context_key)
+                       LEFT JOIN context_resolution USING(context_key) WHERE snapshot_id=?""", (snapshot.id,))
+            }
             return snapshot, entries
 
     def read_batch(self, snapshot_id: str, context_id: str) -> AnalysisBatch:
@@ -589,6 +599,8 @@ class SQLiteStore:
         key = cursor.lastrowid
         db.execute("INSERT INTO context_analysis VALUES (?,?,?)", (
             key, batch.analysis_version, _encode(batch.coverage_details) if batch.coverage_details else None))
+        if batch.bundled_modules is not None:
+            db.execute("INSERT INTO context_resolution VALUES (?,?)", (key, _encode(batch.bundled_modules)))
         if batch.graph_gaps is not None:
             db.execute("INSERT INTO graph_evidence VALUES (?,?)", (key, _encode(batch.graph_gaps)))
         db.executemany("INSERT INTO context_inputs VALUES (?,?)", ((key, path) for path, _ in batch.input_digests))
@@ -653,7 +665,7 @@ def _publish_rows(db: sqlite3.Connection, snapshot_id: str, winners: set[str], *
                   SELECT context_key+?,snapshot_id,context_id,root_module,library_paths,completeness,batch
                   FROM stage.contexts JOIN winners USING(context_key,context_id)""", (context_offset,))
     for table, columns in (("context_inputs", "path"), ("context_analysis", "version,coverage"),
-                           ("graph_evidence", "gaps"),
+                           ("graph_evidence", "gaps"), ("context_resolution", "bundled_modules"),
                            ("instances", "ordinal,payload"),
                            ("diagnostics", "ordinal,payload"), ("edge_terms", "term_key,value")):
         db.execute(f"""INSERT INTO main.{table} SELECT context_key+?,{columns}

@@ -1730,6 +1730,7 @@ def _build_batch(
                 span, span_kind = exact, "token"
         add(source, target, kind, span, ref.kind, span_kind, application, ref.occurrence)
 
+    resolution_verified = True
     for module in result.modules:
         owner = by_uid.get(module.uid)
         for uid in module.export_uids:
@@ -1741,6 +1742,7 @@ def _build_batch(
                 add(ids[owner.uid], ids[imported.uid], EdgeKind.CONTAINS)
         header = headers.get(module.uid)
         if header is None:
+            resolution_verified = False
             graph_gaps.add(CoverageGap("unverified_declaration", ids.get(module.uid)))
             diagnostics.append(Diagnostic(
                 DiagnosticCode.SOURCE_MAPPING_UNAVAILABLE, Severity.WARNING,
@@ -1750,6 +1752,7 @@ def _build_batch(
         for name, span in header[1]:
             target = resolve_module(name)
             if target is None:
+                resolution_verified = False
                 diagnostics.append(Diagnostic(
                     DiagnosticCode.UNRESOLVED_REFERENCE, Severity.WARNING, f"Unmapped EXTENDS target {name}", span,
                 ))
@@ -1845,6 +1848,8 @@ def _build_batch(
         input_digests=tuple(sorted(
             (source.path, source.digest) for source in sources.values() if source.digest is not None
         )),
+        bundled_modules=tuple(sorted(name for name, source in sources.items() if source.digest is None))
+        if resolution_verified else None,
         completeness=Completeness.PARTIAL if partial else Completeness.COMPLETE,
         coverage_details=details, analysis_version=SanyAdapter.analysis_version,
         graph_gaps=tuple(sorted(graph_gaps, key=lambda gap: (gap.reason, gap.owner_id or "",

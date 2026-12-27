@@ -510,3 +510,33 @@ def test_review_105_incremental_refresh(config):
     assert not service.search_symbols("OtherClaim").items
     assert service.search_symbols("OldClaim", first.snapshot_id).items
     assert not service.search_symbols("NewClaim", first.snapshot_id).items
+
+
+def test_candidate_changes_only_affect_importers(config):
+    from tla_mcp.main import WorkspaceService
+
+    root = config.root
+    src, lib = root / "src", root / "lib"
+    src.mkdir()
+    lib.mkdir()
+    config = replace(config, source_roots=(Path("src"),), module_search_paths=(Path("lib"),))
+    (lib / "Shared.tla").write_text("---- MODULE Shared ----\nValue == TRUE\n====\n")
+    (src / "Proof.tla").write_text("---- MODULE Proof ----\nEXTENDS Shared\nUse == Value\n====\n")
+    (src / "Numbers.tla").write_text("---- MODULE Numbers ----\nEXTENDS Naturals\nUse == 1 + 1\n====\n")
+    (src / "Other.tla").write_text("---- MODULE Other ----\nTHEOREM OtherClaim == TRUE\n====\n")
+    service = WorkspaceService(config)
+    first = service.refresh_index()
+    contexts = {item["root_module"]: item["context_id"] for item in first.items}
+    (src / "Unrelated.tla").write_text("---- MODULE Unrelated ----\nNew == TRUE\n====\n")
+    missing = service.search_symbols("Missing", context_id=contexts["src/Other.tla"])
+    assert missing.stale is False
+    assert missing.absence == ("absent" if config.toolchain.sany_helper else "unknown")
+    assert missing.module_freshness[0]["status"] == "current"
+    assert {m["path"] for m in service.search_symbols("Missing").module_freshness
+            if m["status"] != "current"} == {"src/Unrelated.tla"}
+    (src / "Shared.tla").write_text("---- MODULE Shared ----\nValue == FALSE\n====\n")
+    (src / "Naturals.tla").write_text("---- MODULE Naturals ----\nOther == TRUE\n====\n")
+    changed = service.search_symbols("Missing")
+    stale = {m["path"]: m["changed_inputs"] for m in changed.module_freshness if m["status"] == "stale"}
+    assert stale == {"src/Proof.tla": ["src/Shared.tla"], "src/Numbers.tla": ["src/Naturals.tla"]}
+    assert not service.search_symbols("OtherClaim", context_id=contexts["src/Other.tla"]).items[0]["stale"]

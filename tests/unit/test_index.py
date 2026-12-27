@@ -489,3 +489,71 @@ def test_failed_live_analysis_keeps_the_previous_graph(live_service, monkeypatch
     assert result.snapshot_id == first.snapshot_id
     assert result.items[0]["stale"]
     assert any(d["code"] == "refresh_failed" for d in result.diagnostics)
+
+
+def test_parallel_refresh_publishes_target_before_blocked_module(setup, monkeypatch):
+    config, analyzer, _, _ = setup
+    config = replace(config, execution_limits=replace(config.execution_limits, enabled=True, max_workers=2))
+    store = SQLiteStore(config)
+    service = WorkspaceOperations(config, store, SemanticIndex(analyzer, store), lambda: None)
+    service.enable_background_refresh()
+    blocked, release, queued = Event(), Event(), Event()
+    lock = Lock()
+    active = peak = 0
+    try:
+        (config.root / "src/Proof.tla").write_text("old proof")
+        (config.root / "src/User.tla").write_text("EXTENDS Proof")
+        first = service.refresh_index()
+        for module in ("A", "Independent", "Proof", "User"):
+            (config.root / f"src/{module}.tla").write_text("EXTENDS Proof\nchanged" if module == "User" else "changed")
+        analyse = analyzer.analyse
+
+        def pause(context, snapshot):
+            nonlocal active, peak
+            with lock:
+                active += 1
+                peak = max(peak, active)
+            try:
+                if context.root_module == "src/A.tla":
+                    blocked.set()
+                    assert release.wait(10)
+                if context.root_module == "src/Independent.tla":
+                    assert blocked.wait(5)
+                    assert queued.wait(5)
+                return analyse(context, snapshot)
+            finally:
+                with lock:
+                    active -= 1
+
+        monkeypatch.setattr(analyzer, "analyse", pause)
+        submit = service._refresh_queue._executor.submit
+
+        def notify(*args, **kwargs):
+            future = submit(*args, **kwargs)
+            queued.set()
+            return future
+
+        service.search_symbols("Proof")
+        assert blocked.wait(5)
+        monkeypatch.setattr(service._refresh_queue._executor, "submit", notify)
+        with ThreadPoolExecutor(max_workers=1) as requests:
+            try:
+                target = requests.submit(service.refresh_index, "src/Proof.tla")
+                partial = target.result(timeout=3)
+                assert partial.snapshot_id != first.snapshot_id
+                assert partial.completeness == "partial"
+                assert service.search_symbols("Proof", partial.snapshot_id).items
+                assert service.search_symbols("User", partial.snapshot_id).items
+                assert not service.search_symbols("A", partial.snapshot_id).items
+                assert peak == 2
+            finally:
+                release.set()
+        deadline = monotonic() + 5
+        while service.workspace_status().refresh_state and monotonic() < deadline:
+            sleep(0.01)
+        assert not service.workspace_status().stale
+        assert peak == 2
+    finally:
+        release.set()
+        queued.set()
+        service.close()
